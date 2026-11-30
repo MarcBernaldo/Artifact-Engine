@@ -174,7 +174,8 @@ reads days later while the exit code is what a script reads now.
 
 `complete` means: at least one machine was triaged, every parser that ran finished,
 every delivered acquisition arrived and extracted whole, every unit produced its
-outputs, every original was hashed, and nothing was left uncovered. Six cases beyond
+outputs, every CSV line reached its table (AE-123), every original was hashed, and
+nothing was left uncovered. Six cases beyond
 the obvious ones are `incomplete` on purpose -- the fifth, since v0.7.201, an original
 phase 0 could not hash (`not_hashed`; a `NOT HASHED` line in `traces.txt`, AE-104), and
 the sixth, since v0.7.202, anything `core/gaps.py` collected (`not_covered`, AE-108). A run that detected **no machine
@@ -1799,24 +1800,39 @@ directly via `_ctx(evidence, out)`.
   `.xlsx`. Only sheets beyond Excel's hard limits (1,048,576 rows / 16,384 cols,
   e.g. a multi-million-row MFT or USN) are skipped from the `.xlsx` and stay in the
   `.db` (xlsxwriter `constant_memory` keeps big sheets from blowing up RAM). Table/
-  sheet names are clamped to 31 chars. Oversized integers (Amcache `uint64` IDs >
-  SQLite int64) make `to_sql` fail; the table is retried with all columns as text
-  instead of dropped/partial. Genuinely empty CSVs (a tool that wrote no header for
-  a log with no hits) have no header → no table.
+  sheet names are clamped to 31 chars. Genuinely empty CSVs (a tool that wrote no
+  header for a log with no hits) have no header → no table.
+- **Consolidation: every value as written** (`core/tableload.py`, AE-123, since
+  v0.7.213; pandas before). A CSV is read once with the `csv` module into a
+  staging database beside the output (`.<unit>.aeng-stage.db`, removed after),
+  each column judged a batch at a time, then copied into its table by one
+  `INSERT ... SELECT` that gives each value its column's type. Only an empty cell
+  is NULL (`NA`, `NULL`, `None` stay words); a column is INTEGER or REAL only
+  when every value reads back as the text it was (`0001`, `+0100`, `1.50`, `-0.0`,
+  integers next to floats keep the column TEXT; a blank no longer makes an integer column REAL; a value
+  past 64 bits makes it TEXT); `True`/`False` stay words (pandas stored 1/0). A
+  line with more fields than the header has no column to go to: it is not in the
+  table, and it is COUNTED -- `report.txt` names the tables, the run's verdict is
+  incomplete, and the consolidation marker keeps the count for a cached re-run.
+  The header is named by pandas itself (`Unnamed: 1`, `a.1`), so no table
+  changed its columns. A merged unit stages each volume as TEXT and types the
+  union once, from the text; a column is a number only when every volume's is.
 - **Consolidation: outputs & speed.** `emit_db`/`emit_xlsx` (the `.db` on, the `.xlsx` off by default since v0.7.200) pick
-  which artifacts to build; each input is read once and fed to whichever output is
-  enabled -- except a CSV past 256 MiB (v0.7.127), read twice in slices (a dtype pass,
-  then the load) so pandas never holds it whole, its sheet read back from the `.db`.
-  When the slices' dtypes cannot settle a column's whole-file type (a value past
-  int64 next to a negative, booleans next to numbers or blanks) it is read whole
-  after that pass, as before.
+  which artifacts to build. Every sheet is read back out of its table (an
+  `.xlsx`-only build loads into a scratch `.<unit>.aeng-merge.db`, as a merged one
+  always did), so no table is held whole in memory. Measured against the pandas
+  loader on twelve real tables, 1.4 GiB: 45 s against 47 s; on every table of
+  the 39 local machines of four real cases, the same tables, columns and rows,
+  and no line dropped; what changed is booleans and NA words, now as written.
+  The inputs are hashed once per build, before they are read: the cache check
+  and the marker use the same digest (AE-129).
   The `.xlsx` pass dominates — ~68% of consolidation time, as xlsxwriter
   writes cell by cell — so `emit_xlsx: false` is the biggest single speed-up when
   only the `.db` is needed. Across machines the work runs in a **process pool** (the
   `.xlsx` pass is pure-Python/GIL-bound, so threads barely overlap; ~2× on 4 real
   machines), each writing its own `.db`/`.xlsx`. The `.db` is rebuilt every run, so
   it is opened with `synchronous`/`journal` `OFF` (a derived artifact — durability is
-  irrelevant; the gain is marginal as `to_sql` is bound by pandas, not disk).
+  irrelevant).
 - **Indexes and views in the `.db`** (`core/dbnav.py`, called once every table is
   written; in a merged build after the `VACUUM`). A table of `INDEX_MIN_ROWS`
   (100,000) or more is indexed on its time columns (`dbnav.time_columns`: the `_utc`

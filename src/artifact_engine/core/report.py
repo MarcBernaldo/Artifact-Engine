@@ -35,6 +35,17 @@ def _machine_info(machine: Machine) -> dict:
     return {}
 
 
+def _dropped_block(dropped: dict[str, int]) -> list[str]:
+    """The lines consolidation could not put in a table (AE-123): a line with more
+    fields than its file's header has no column to go to. pandas dropped them
+    without a word; the count is the least an analyst is owed."""
+    total = sum(dropped.values())
+    head = f"NOT IN THE .db: {total:,} line(s) with more fields than the header of their CSV:"
+    out = ["", head]
+    out += [f"  {name}: {n:,}" for name, n in sorted(dropped.items())]
+    return out
+
+
 def _contribution_block(stats: dict) -> list[str]:
     """Per-volume contribution table for a merged host.
 
@@ -136,6 +147,8 @@ def build(machine: Machine, runs: list[ParserRun], out_dir: Path | None = None,
     lines.append(f"Total: {len(runs)} parser(s) | {done} | skipped {skip} | errors {err}")
     if stats and stats.get("merged"):
         lines += _contribution_block(stats)
+    if stats and stats.get("dropped"):
+        lines += _dropped_block(stats["dropped"])
 
     dest = out_dir or machine.path
     if db_path is not None:

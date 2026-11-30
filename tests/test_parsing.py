@@ -4735,64 +4735,6 @@ def test_suspicious_columns_are_yes_or_empty_across_every_parser():
     assert not offenders, f'parsers writing "no" instead of "" for suspicious: {offenders}'
 
 
-def test_delimiter_detection_is_not_fooled_by_a_hostile_cell(tmp_path):
-    """Counting separators over raw bytes let one quoted cell decide the layout of
-    the whole artifact: a semicolon-dense payload -- exactly what a scanner puts in
-    a query string -- outvotes the real commas, the table collapses to one column,
-    and nothing raises. It is the worst shape of bug here, because row counts and
-    file existence still look right."""
-    from artifact_engine.core.consolidate import _read_csv
-
-    p = tmp_path / "art_web_access.csv"
-    p.write_text(
-        "timestamp,client,method,path,status,query\n"
-        '2026-01-01T00:00:01,10.0.0.5,GET,/index.php,200,"id=1;WAITFOR;SELECT;a;b;c;d;e;f;g;h"\n'
-        '2026-01-01T00:00:02,10.0.0.6,GET,/admin,404,"x=1;y=2;z=3;p=4;q=5;r=6;s=7;t=8;u=9"\n',
-        encoding="utf-8")
-    df = _read_csv(p)
-    assert list(df.columns) == ["timestamp", "client", "method", "path", "status", "query"], (
-        f"delimiter misdetected, table collapsed to {list(df.columns)}")
-    assert len(df) == 2
-
-
-def test_semicolon_delimited_files_are_still_detected(tmp_path):
-    """The plausibility check must not break the case it was not aimed at: some
-    tools genuinely emit `;`."""
-    from artifact_engine.core.consolidate import _read_csv
-
-    p = tmp_path / "euro.csv"
-    p.write_text("host;user;when\nHOST-01;jdoe;2026-01-01\nHOST-02;asmith;2026-01-02\n",
-                 encoding="utf-8")
-    df = _read_csv(p)
-    assert list(df.columns) == ["host", "user", "when"]
-
-
-def test_an_unreadable_csv_says_so_instead_of_vanishing(tmp_path, caplog):
-    """A table that fails to read used to disappear from the .db and the .xlsx
-    with no log line, while the parser still reported `ok`. An analyst cannot
-    distinguish that from an artifact that was never collected, and reads the
-    second as "nothing happened here"."""
-    import pandas as pd
-
-    from artifact_engine.core import consolidate
-
-    p = tmp_path / "mft.csv"
-    p.write_text("a,b\n1,2\n", encoding="utf-8")
-
-    def _boom(*a, **k):
-        raise MemoryError("Unable to allocate 6.4 GiB")
-
-    with caplog.at_level("WARNING"):
-        orig, pd.read_csv = pd.read_csv, _boom
-        try:
-            assert consolidate._read_csv(p) is None
-        finally:
-            pd.read_csv = orig
-    msgs = "\n".join(r.getMessage() for r in caplog.records)
-    assert "mft.csv" in msgs, "an unreadable table must be named, not dropped in silence"
-    assert "MemoryError" in msgs, "the failure type is what tells the analyst it was not evidence"
-
-
 def test_a_vanished_scratch_dir_costs_one_parser_not_the_run(tmp_path):
     """A parser's private .work_<id> dir disappearing mid-run raised out of
     run_parser, and from inside a pool worker that becomes a BrokenProcessPool --
@@ -5408,6 +5350,32 @@ def test_a_failed_consolidation_reaches_the_verdict(tmp_path, monkeypatch):
 
     assert [b["unit"] for b in broken] == ["HOST-01"]
     assert broken[0]["stage"] == "consolidation"
+    assert _summary(tmp_path, results=results, broken=broken)["status"] == "incomplete"
+
+
+def test_lines_that_never_reached_the_db_reach_the_verdict(tmp_path, monkeypatch):
+    """A table built without the lines that had more fields than its header is
+    not a complete output (AE-123): the run says so, as for a lost member."""
+    from artifact_engine import cli
+    from artifact_engine.config import Config
+    from artifact_engine.core import consolidate
+    from artifact_engine.core.detector import Machine, Volume
+    from artifact_engine.core.runner import ParserRun
+
+    m = Machine("HOST-01", "windows", "kape", "windows_kape", tmp_path / "HOST-01",
+                "src", [Volume("C", tmp_path / "HOST-01", True)])
+    (tmp_path / "HOST-01").mkdir()
+    results = [(m, [ParserRun("p", "C", "ok", 1.0, "")])]
+    monkeypatch.setattr(consolidate, "count_unit_inputs", lambda u: 1)
+    monkeypatch.setattr(consolidate, "consolidate_unit",
+                        lambda i, u, q, db, xlsx, force, indexes:
+                        (i, None, {"dropped": {"art_a": 3}, "not_built": []}))
+    monkeypatch.setattr(cli.report, "build", lambda *a, **k: None)
+    cfg = Config()
+    cfg.parse_processes = False
+    broken = cli._consolidate_all(results, cfg, tmp_path)
+    assert [b["unit"] for b in broken] == ["HOST-01"]
+    assert "art_a: 3 line(s)" in broken[0]["detail"]
     assert _summary(tmp_path, results=results, broken=broken)["status"] == "incomplete"
 
 

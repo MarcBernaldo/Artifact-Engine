@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from artifact_engine import __version__
-from artifact_engine.core import dbnav, runner
+from artifact_engine.core import dbnav, runner, tableload
 from artifact_engine.core.detector import Machine
 from artifact_engine.logging_setup import get_logger
 
@@ -101,182 +101,38 @@ def _detect_sep(path: Path, sample: int = 4096) -> str:
                key=lambda d: len(next(csv.reader([header], delimiter=d))))
 
 
-def _read_csv(path: Path) -> pd.DataFrame | None:
-    """Read one CSV, or None when there is genuinely nothing to read.
+def _load_csv(conn: sqlite3.Connection, name: str, path: Path,
+              extra: dict[str, str] | None = None, into: str = "main",
+              typed: bool = True, problems: list[str] | None = None) -> tableload.Shape | None:
+    """One CSV into table `name`, every value as written (`core/tableload.py`,
+    AE-123): None when there is nothing to read, or it could not be read.
 
-    Only a decode failure justifies another encoding, and latin1 accepts any
-    byte, so in practice the loop never gets past it. Anything else arriving here
-    is a real failure -- MemoryError on a multi-GB MFT export, a ParserError that
-    `on_bad_lines="skip"` cannot absorb, a bug in this module -- and it used to
-    return None in silence: the table then vanished from the .db and the .xlsx
-    while the parser still reported `ok`. A missing table is indistinguishable
-    from an artifact that was never collected, and an analyst reads the second as
-    "there was nothing there". Say it out loud instead.
-    """
-    sep = _detect_sep(path)
-    for enc in _ENCODINGS:
-        try:
-            return pd.read_csv(path, sep=sep, on_bad_lines="skip",
-                               low_memory=False, encoding=enc)
-        except pd.errors.EmptyDataError:
-            return None
-        except UnicodeDecodeError:
-            continue
-        except Exception as e:  # noqa: BLE001 - reported, not swallowed
-            log.warning(f"[!] {path.name}: unreadable, NOT in the .db/.xlsx "
-                        f"({type(e).__name__}: {e})")
-            return None
-    log.warning(f"[!] {path.name}: no encoding in {_ENCODINGS} decoded it, "
-                f"NOT in the .db/.xlsx")
-    return None
-
-
-# A CSV past this size is read in slices instead of whole (v0.7.127). pandas holds
-# several times a file's size while it parses it, and a many-machine case reads
-# its biggest MFT/USN exports side by side: "ParserError ... C error: out of
-# memory", and the table was missing from the .db.
-_STREAM_BYTES = 256 * 1024 * 1024
-_STREAM_ROWS = 250_000
-
-
-@dataclass
-class _Plan:
-    """How to read a big CSV slice by slice and get what one whole read gives."""
-
-    sep: str
-    encoding: str
-    dtypes: dict[str, str]
-    as_text: bool               # a column past int64: the .db keeps it all as text
-
-
-class _ReadWhole(Exception):
-    """The slices disagree about a column in a way only a whole read settles."""
-
-
-def _is_big(path: Path) -> bool:
+    A file that cannot be read is said out loud: it used to return None in
+    silence, and the table then vanished from the .db while the parser still
+    reported `ok` -- a missing table is indistinguishable from an artifact that
+    was never collected, and an analyst reads the second as "there was nothing
+    there". And in `problems` (the unit's `not_built`), so the run's verdict says
+    the unit is incomplete (found by review: a warning alone, in a pool worker,
+    reached no one)."""
     try:
-        return path.suffix.lower() == ".csv" and path.stat().st_size > _STREAM_BYTES
-    except OSError:
-        return False
-
-
-def _stream_plan(path: Path) -> _Plan | None:
-    """Pass 1 over a big CSV: the dtype each column gets when the WHOLE file is
-    read, merged from what every slice infers on its own.
-
-    Without it each slice decides for itself, and the first one declares the
-    table: a column of digits there and of text further down is created INTEGER,
-    and SQLite turns a later `0001` into 1. Only the combinations whose whole-file
-    answer is certain are merged: ints stay ints; ints with floats or blanks are
-    floats; any text makes the column text, read as written; all-bool stays bool;
-    all past-int64 is the text fallback. Anything else -- a value past int64 next
-    to a negative or a blank, booleans next to numbers or blanks (a slice infers
-    those as object, but they are not text) -- depends on values the kinds do not
-    show, so `_ReadWhole` is raised and the file is read whole, as before. None
-    when there is nothing to read, said out loud as `_read_csv` says it."""
-    sep = _detect_sep(path)
-    for enc in _ENCODINGS:
-        kinds: dict[str, set[str]] = {}
+        return tableload.load(conn, name, path, _detect_sep(path), extra, into, typed)
+    except Exception as e:  # noqa: BLE001 - reported, not swallowed
+        log.warning(f"[!] {path.name}: unreadable, NOT in the .db/.xlsx "
+                    f"({type(e).__name__}: {e})")
+        if problems is not None:
+            problems.append(f"{path.name}: unreadable, not in the .db "
+                            f"({type(e).__name__}: {e})"[:300])
         try:
-            for chunk in pd.read_csv(path, sep=sep, on_bad_lines="skip", low_memory=False,
-                                     encoding=enc, chunksize=_STREAM_ROWS):
-                for col, dt in chunk.dtypes.items():
-                    k = dt.kind
-                    # True/False with blanks infers object too, but holds bools,
-                    # not text: "B", so it is not mistaken for a text slice.
-                    if k == "O" and pd.api.types.infer_dtype(chunk[col], skipna=True) == "boolean":
-                        k = "B"
-                    kinds.setdefault(col, set()).add(k)
-        except pd.errors.EmptyDataError:
-            return None
-        except UnicodeDecodeError:
-            continue
-        except Exception as e:  # noqa: BLE001 - reported, not swallowed
-            log.warning(f"[!] {path.name}: unreadable, NOT in the .db/.xlsx "
-                        f"({type(e).__name__}: {e})")
-            return None
-        if not kinds:
-            return None
-        dtypes: dict[str, str] = {}
-        as_text = False
-        for col, k in kinds.items():
-            if "O" in k:
-                dtypes[col] = "object"
-            elif k == {"i"}:
-                dtypes[col] = "int64"
-            elif k <= {"i", "f"}:
-                dtypes[col] = "float64"
-            elif k == {"b"}:
-                dtypes[col] = "bool"
-            elif k == {"u"}:
-                dtypes[col] = "uint64"      # SQLite cannot hold it: `_to_db`'s text
-                as_text = True              # fallback, decided up front
-            else:
-                raise _ReadWhole(f"{col}: {sorted(k)}")
-        return _Plan(sep, enc, dtypes, as_text)
-    log.warning(f"[!] {path.name}: no encoding in {_ENCODINGS} decoded it, "
-                f"NOT in the .db/.xlsx")
-    return None
-
-
-def _stream_frames(path: Path, plan: _Plan, as_text: bool):
-    """Pass 2: the file's slices, each carrying the whole file's dtypes."""
-    for chunk in pd.read_csv(path, sep=plan.sep, on_bad_lines="skip", low_memory=False,
-                             encoding=plan.encoding, dtype=plan.dtypes,
-                             chunksize=_STREAM_ROWS):
-        yield chunk.astype(str) if as_text else chunk
-
-
-def _frames(path: Path):
-    """One input file as DataFrames: whole, or -- a CSV past `_STREAM_BYTES` --
-    in slices that read as the whole would."""
-    if _is_big(path):
-        try:
-            plan = _stream_plan(path)
-        except _ReadWhole as e:
-            log.debug(f"{path.name}: read whole ({e})")
-        else:
-            if plan is not None:
-                yield from _stream_frames(path, plan, as_text=False)
-            return
-    df = _read_any(path)
-    if df is not None:
-        yield df
-
-
-def _stream_to_db(conn: sqlite3.Connection, name: str, path: Path, shape=None) -> int | None:
-    """A big CSV into table `name`, one slice at a time. Rows written, or None
-    when nothing was (unreadable, or SQLite refused it even as text).
-
-    The same fallback as `_to_db`: a refused insert rebuilds the WHOLE table as
-    text, since a half-written one cannot be topped up."""
-    try:
-        plan = _stream_plan(path)
-    except _ReadWhole as e:
-        log.debug(f"{path.name}: read whole ({e})")
-        df = _read_csv(path)
-        if df is None:
-            return None
-        if shape is not None:
-            df = shape(df)
-        wrote, df = _to_db(conn, name, df)
-        return len(df) if wrote else None
-    if plan is None:
+            conn.execute(f"DROP TABLE IF EXISTS {into}.{_q(name)}")
+        except sqlite3.Error:
+            pass
         return None
-    for as_text in dict.fromkeys((plan.as_text, True)):
-        rows = 0
-        try:
-            for i, chunk in enumerate(_stream_frames(path, plan, as_text)):
-                if shape is not None:
-                    chunk = shape(chunk)
-                chunk.to_sql(name, conn, if_exists="append" if i else "replace",
-                             index=False, chunksize=50_000)
-                rows += len(chunk)
-            return rows
-        except Exception as e:  # noqa: BLE001
-            log.debug(f"sqlite: {name}: {e}" + ("" if as_text else "; retrying as text"))
-    conn.execute(f"DROP TABLE IF EXISTS {_q(name)}")
-    return None
+
+
+def _stage_path(db_path: Path) -> Path:
+    """Where a build stages rows (`tableload.attach_stage`): beside its output,
+    named like it so phase 0 and a re-run know it for the engine's own."""
+    return db_path.with_name(f".{db_path.stem}.aeng-stage.db")
 
 
 def _read_json(path: Path) -> pd.DataFrame | None:
@@ -426,26 +282,28 @@ def count_inputs(machine: Machine) -> int:
 
 def build(machine: Machine, on_step: Callable[[], None] | None = None,
           emit_db: bool = True, emit_xlsx: bool = True,
-          db_indexes: bool = True) -> list[str]:
+          db_indexes: bool = True, dropped: dict[str, int] | None = None) -> list[str]:
     """Build the machine's .db and/or .xlsx from every CSV and JSON (no size filtering).
 
     Named from `Machine.out_base`: `<machine>/<name>` for every unit but a memory
     one, whose outputs are written beside its image as `<unit folder>` (v0.7.89).
 
     `emit_db` / `emit_xlsx` select which outputs to produce (here both default on;
-    a run passes the config's, where the .xlsx is off since v0.7.200). The
-    input files are read once and fed to whichever output is enabled; the .xlsx pass
-    dominates the time, so emit_xlsx=False is the big speed-up when you only need the
-    queryable .db.
+    a run passes the config's, where the .xlsx is off since v0.7.200). Each input
+    is read once into its table, and each sheet is read back out of that table;
+    the .xlsx pass dominates the time, so emit_xlsx=False is the big speed-up when
+    you only need the queryable .db.
 
     `on_step` is pinged once per input file (the read/.db pass) and, when emit_xlsx,
     once per .xlsx sheet, so a caller can drive a two-phase per-machine progress bar.
     Steps = count_inputs(machine) [+ the sheets that fit Excel, when emit_xlsx].
 
-    Memory: each table is read, written to the .db AND its .xlsx sheet, then dropped
-    before the next is read -- so at most ONE DataFrame is held at a time (xlsxwriter
-    is opened up front in constant_memory mode and flushes rows as they are written),
-    instead of accumulating every machine's tables until the end.
+    Each CSV is read once into its table, every value as written
+    (`core/tableload.py`); its sheet, when the .xlsx is asked for, is read back
+    out of the table in slices (xlsxwriter is opened up front in constant_memory
+    mode and flushes rows as they are written), so no table is ever held whole.
+    A line with more fields than its header is not in the table: how many, per
+    table, go into `dropped` (AE-123).
 
     Once every table is in the .db it gets its indexes (`db_indexes`) and its views
     (`core/dbnav.py`): what a SQLite browser needs to work in it.
@@ -473,6 +331,7 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
     xlsx_written = 0
 
     conn: sqlite3.Connection | None = None
+    scratch: Path | None = None
     if emit_db:
         # Rebuild from scratch so re-consolidation can't leave stale tables behind.
         try:
@@ -484,7 +343,20 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
                 return not_built    # nothing else to produce
         else:
             conn = sqlite3.connect(db_path)
-            conn.executescript(_PRAGMA_FAST)
+    if conn is None:
+        # Every sheet is read out of a table, so an .xlsx-only build loads its
+        # tables into a scratch database -- the merged path's way, now everyone's.
+        scratch = db_path.with_name(f".{db_path.stem}.aeng-merge.db")
+        try:
+            scratch.unlink(missing_ok=True)
+            conn = sqlite3.connect(scratch)
+        except (OSError, sqlite3.Error) as e:
+            log.warning(f"[!] {machine.name}: no scratch database for the .xlsx: {e}")
+            not_built.append(f"{xlsx_path.name}: no scratch database to build it in ({e})")
+            return not_built
+    conn.executescript(_PRAGMA_FAST)
+    stage = _stage_path(db_path)
+    tableload.attach_stage(conn, stage)
     # constant_memory: xlsxwriter flushes each row as it is written, so a big sheet
     # (e.g. MFT) never holds the whole workbook in RAM.
     # The workbook is opened here, before any table is read. If last run's .xlsx is
@@ -500,22 +372,17 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
             log.warning(f"[!] {xlsx_path.name} is locked (open in Excel?); "
                         f"writing the .db only: {e}")
             not_built.append(f"{xlsx_path.name}: locked, not written ({e})")
-            if conn is None:
+            if scratch is not None:
+                tableload.detach_stage(conn, stage)
+                conn.close()
+                scratch.unlink(missing_ok=True)
                 return not_built    # neither output can be produced
 
-    def _emit(name: str, df: pd.DataFrame) -> None:
-        nonlocal db_written, xlsx_written
-        wrote_db, df = _to_db(conn, name, df)
-        if wrote_db:
-            db_written += 1
-        if on_step:            # db-pass tick (once per readable input)
-            on_step()
-        if xls is not None and df.shape[0] <= _XLSX_MAX_ROWS - 1 and df.shape[1] <= _XLSX_MAX_COLS:
-            try:
-                _append_rows(_sheet_open(xls, name, df.columns), df, 1)
-                xlsx_written += 1
-            except Exception as e:  # noqa: BLE001
-                log.debug(f"excel: sheet {name}: {e}")
+    def _sheet(name: str) -> None:
+        """The table's sheet, read back out of it, when it fits Excel."""
+        nonlocal xlsx_written
+        if xls is not None and _sheet_from_table(conn, xls, name):
+            xlsx_written += 1
             if on_step:        # xlsx-pass tick (once per sheet that fits)
                 on_step()
 
@@ -523,41 +390,37 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
         # CSVs: handler parsers no longer emit header-only CSVs (a 0-row result
         # writes no file), so an empty table here only comes from a parser that
         # still produces one. The .xlsx mirrors the .db except over-limit sheets.
-        for csv in csv_candidates:
-            if conn is not None and _is_big(csv):
-                # Into the .db a slice at a time; the sheet, when it fits, is read
-                # back out of it the way a merged table's is (v0.7.127).
-                name = _unique_name(csv, used)
-                if _stream_to_db(conn, name, csv) is None:
-                    used.discard(name)
-                    if on_step:
-                        on_step()
-                    continue
-                db_written += 1
-                if on_step:
-                    on_step()
-                if xls is not None and _sheet_from_table(conn, xls, name):
-                    xlsx_written += 1
-                    if on_step:
-                        on_step()
-                continue
-            df = _read_csv(csv)
-            if df is not None:
-                _emit(_unique_name(csv, used), df)
-            elif on_step:      # advance even for an unreadable file (keeps the count exact)
+        for csv_file in csv_candidates:
+            name = _unique_name(csv_file, used)
+            shape = _load_csv(conn, name, csv_file, problems=not_built)
+            if on_step:        # db-pass tick (once per input, read or not)
                 on_step()
+            if shape is None:
+                used.discard(name)
+                continue
+            db_written += 1
+            if shape.skipped and dropped is not None:
+                dropped[name] = dropped.get(name, 0) + shape.skipped
+            _sheet(name)
         # LiveResponse JSON: each artifact (and the suspicious findings) as a table.
         for jf in json_candidates:
             df = _read_json(jf)
-            if df is not None:
-                _emit(_unique(lr_table(jf.stem), used), df)
-            elif on_step:
+            if on_step:
                 on_step()
-        if conn is not None and db_written:
+            if df is None:
+                continue
+            name = _unique(lr_table(jf.stem), used)
+            wrote, _df = _to_db(conn, name, df)
+            if not wrote:
+                continue
+            db_written += 1
+            _sheet(name)
+        if scratch is None and db_written:
+            tableload.detach_stage(conn, stage)
             dbnav.finish(conn, indexes=db_indexes)
     finally:
-        if conn is not None:
-            conn.close()
+        tableload.detach_stage(conn, stage)
+        conn.close()
         if xls is not None:
             try:
                 xls.close()    # ExcelWriter with no sheets still needs a clean close
@@ -565,8 +428,10 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
                 pass
             if not xlsx_written:
                 xlsx_path.unlink(missing_ok=True)   # don't leave an empty .xlsx
+        if scratch is not None:
+            scratch.unlink(missing_ok=True)
 
-    if conn is not None and db_written == 0:
+    if scratch is None and db_written == 0:
         db_path.unlink(missing_ok=True)
     return not_built
 
@@ -793,21 +658,6 @@ def _volumes_col(cols: list[str]) -> str:
     return name
 
 
-def _read_columns(path: Path) -> list[str] | None:
-    """Just the header of a CSV -- the union of headers across volumes has to be
-    known BEFORE the first row is inserted, so the staging table is created once
-    with every column any volume contributes."""
-    sep = _detect_sep(path)
-    for enc in _ENCODINGS:
-        try:
-            return list(pd.read_csv(path, sep=sep, nrows=0, encoding=enc).columns)
-        except pd.errors.EmptyDataError:
-            return None
-        except Exception:  # noqa: BLE001 - try next encoding
-            continue
-    return None
-
-
 def _unit_groups(unit: Unit) -> tuple[dict[str, list[tuple[str, Path]]], dict[str, str]]:
     """Map every input file of every member to the artifact it belongs to.
 
@@ -833,7 +683,8 @@ def _unit_groups(unit: Unit) -> tuple[dict[str, list[tuple[str, Path]]], dict[st
     return groups, names
 
 
-def _sniff_provenance(df: pd.DataFrame, root: Path, label: str, found: set[str]) -> None:
+def _sniff_provenance(columns: list[str], sample: list[list], root: Path, label: str,
+                      found: set[str]) -> None:
     """Flag columns whose values embed the volume's own location on disk.
 
     EZ-tools artifacts carry a `SourceFile` holding the full path of the file they
@@ -841,58 +692,69 @@ def _sniff_provenance(df: pd.DataFrame, root: Path, label: str, found: set[str])
     grouping key would make every row unique and the merge a no-op (measured: a
     whole-row match found ZERO duplicates across eleven volumes until this column
     was excluded). Sniffed from the data instead of a column-name list, so a
-    parser that names it differently is still caught.
+    parser that names it differently is still caught: the first value of each
+    column in the file's first rows.
     """
     root_s = str(root).lower()
     tag = f"\\{label}\\".lower()
-    head = df.head(_PROV_SAMPLE)
-    for col in df.columns:
-        if col in found:
+    for i, col in enumerate(columns):
+        if not col or col in found:
             continue
-        try:
-            vals = head[col].dropna()
-        except Exception:  # noqa: BLE001
+        v = next((r[i] for r in sample[:_PROV_SAMPLE]
+                  if i < len(r) and r[i] not in ("", None)), None)
+        if v is None:
             continue
-        if vals.empty:
-            continue
-        v = str(vals.iloc[0]).lower()
+        v = str(v).lower()
         if root_s in v or tag in v:
             found.add(col)
 
 
-def _read_any(path: Path) -> pd.DataFrame | None:
-    """One input file, whichever kind it is (LiveResponse ships JSON, not CSV)."""
-    return _read_json(path) if path.suffix.lower() == ".json" else _read_csv(path)
+@dataclass
+class _Staged:
+    """One volume's copy of an artifact, in the staging database."""
+
+    table: str
+    columns: list[str]
+    types: list[str]
+    sample: list[list]
+    skipped: int = 0
 
 
-def _write_single(conn: sqlite3.Connection | None, name: str,
-                  source: tuple[str, Path]) -> tuple[int, pd.DataFrame | None]:
-    """An artifact only ONE volume produced: written through unchanged, with a
-    constant `volumes` column.
+def _stage_source(conn: sqlite3.Connection, table: str, path: Path,
+                  problems: list[str] | None = None) -> _Staged | None:
+    """One volume's copy of an artifact into the staging database as `table`, or
+    None when there is nothing to read. A CSV through `tableload`; a LiveResponse
+    JSON through pandas, as `build` reads it, its columns TEXT."""
+    if path.suffix.lower() == ".json":
+        df = _read_json(path)
+        if df is None:
+            return None
+        cols = [str(c) for c in df.columns]
+        tableload.create(conn, table, cols, [tableload.TEXT] * len(cols), tableload.STAGE_DB)
+        rows = [[None if v != v else (v if isinstance(v, str) else str(v))  # noqa: PLR0124
+                 for v in r] for r in df.itertuples(index=False, name=None)]
+        conn.executemany(f"INSERT INTO {tableload.STAGE_DB}.{_q(table)} VALUES "
+                         f"({', '.join('?' * len(cols))})", rows)
+        return _Staged(table, cols, [tableload.TEXT] * len(cols), rows[:_PROV_SAMPLE])
+    shape = _load_csv(conn, table, path, into=tableload.STAGE_DB, typed=False,
+                      problems=problems)
+    if shape is None:
+        return None
+    return _Staged(table, shape.columns, shape.types, shape.sample, shape.skipped)
 
-    Deliberately NOT folded: there is nothing to merge, and collapsing a volume's
-    own repeated rows is not this feature's job -- merging removes what the volumes
-    duplicate of each other, never what an artifact legitimately repeats. This is
-    also the path every LiveResponse JSON takes (it exists on the live volume only).
-    """
-    label, path = source
-    if conn is not None and _is_big(path):
-        # Streamed (v0.7.127): no frame comes back, so the caller treats the table
-        # as one that lives only in the .db -- which, here, it does.
-        def _tag(chunk):
-            chunk[_volumes_col(list(chunk.columns))] = label
-            return chunk
-        return _stream_to_db(conn, name, path, _tag) or 0, None
-    df = _read_any(path)
-    if df is None:
-        return 0, None
-    df[_volumes_col(list(df.columns))] = label
-    wrote, df = _to_db(conn, name, df)
-    return (len(df), df) if wrote else (0, None)
+
+def _one_type(types: set[str]) -> str:
+    """The type of a column the volumes judged as `types`: INTEGER or REAL only
+    when every volume's values are that (`tableload.column_type`'s rule over all
+    of them: integers next to floats are TEXT)."""
+    if types in ({tableload.INTEGER}, {tableload.REAL}):
+        return next(iter(types))
+    return tableload.TEXT
 
 
 def _fold_group(conn: sqlite3.Connection, name: str, sources: list[tuple[str, Path]],
-                roots: dict[str, Path], as_text: bool) -> tuple[int, dict[str, int]]:
+                roots: dict[str, Path],
+                problems: list[str] | None = None) -> tuple[int, dict[str, int], int]:
     """Stage every volume's copy of one artifact, then fold it into `name`.
 
     Deduplication happens IN SQLite: the volumes are appended to a staging table
@@ -903,60 +765,103 @@ def _fold_group(conn: sqlite3.Connection, name: str, sources: list[tuple[str, Pa
     share one. Whole-row means the worst case is "a duplicate survives", never
     "an event is lost".
 
-    Type drift between volumes (a column pandas reads as int in one file and as
-    text in another) is absorbed by SQLite's column affinity: the staging table is
-    declared once from the first volume, and later inserts are converted to it.
+    A column takes the type every volume agrees on: one volume's text makes it
+    TEXT. Every volume is staged as TEXT and typed once, here, from its text --
+    so a value keeps its spelling whichever volume it came from.
 
-    Returns (rows staged, rows staged per volume).
+    Returns (rows staged, rows staged per volume, lines dropped).
     """
-    conn.execute(f"DROP TABLE IF EXISTS {_q(_STAGE)}")
-    # Union of the headers, first spelling wins; case-insensitive so a volume that
-    # capitalises a column differently lands in the same one instead of a new one.
+    stage = tableload.STAGE_DB
+    staged: list[tuple[str, _Staged, list[str]]] = []      # (label, source, its targets)
     cols: list[str] = []
     canon: dict[str, str] = {}
-    for _label, p in sources:
-        for c in _read_columns(p) or []:
-            if c.lower() not in canon:
-                canon[c.lower()] = c
-                cols.append(c)
-    if not cols:
-        return 0, {}
-
+    types: dict[str, set[str]] = {}
     prov: set[str] = set()
-    per_vol: dict[str, int] = {}
-    staged = 0
-    for label, p in sources:
-        # Whole, or in slices past _STREAM_BYTES (v0.7.127): staging only appends.
-        for i, df in enumerate(_frames(p)):
-            df = df.rename(columns=lambda c: canon.get(str(c).lower(), c))
-            if df.columns.has_duplicates:   # a file carrying both `Time` and `time`
-                if not i:
-                    log.debug(f"merge: {p.name}: duplicate column(s) after folding case")
-                df = df.loc[:, ~df.columns.duplicated()]
-            df = df.reindex(columns=cols)   # missing columns -> NULL, order fixed
-            if not i:                       # sampled from the head, as before
-                _sniff_provenance(df, roots[label], label, prov)
-            if as_text:
-                df = df.astype(str)
-            df[_VOL_COL] = label
-            df.to_sql(_STAGE, conn, if_exists="append", index=False, chunksize=50_000)
-            per_vol[label] = per_vol.get(label, 0) + len(df)
-            staged += len(df)
+    dropped = 0
+    for k, (label, p) in enumerate(sources):
+        src = _stage_source(conn, f"src_{k}", p, problems)
+        if src is None:
+            continue
+        dropped += src.skipped
+        # Union of the headers, first spelling wins; case-insensitive so a volume
+        # that capitalises a column differently lands in the same one. A file
+        # carrying both `Time` and `time` keeps the first ("" = not taken).
+        targets: list[str] = []
+        seen: set[str] = set()
+        for c, t in zip(src.columns, src.types):
+            key = c.lower()
+            if key in seen:
+                targets.append("")
+                continue
+            seen.add(key)
+            if key not in canon:
+                canon[key] = c
+                cols.append(c)
+            types.setdefault(canon[key], set()).add(t)
+            targets.append(canon[key])
+        _sniff_provenance(targets, src.sample, roots[label], label, prov)
+        staged.append((label, src, targets))
     if not staged:
-        conn.execute(f"DROP TABLE IF EXISTS {_q(_STAGE)}")
-        return 0, {}
+        return 0, {}, dropped
+
+    col_types = [_one_type(types[c]) for c in cols]
+    tableload.create(conn, _STAGE, cols + [_VOL_COL], col_types + [tableload.TEXT], stage)
+    per_vol: dict[str, int] = {}
+    total = 0
+    for label, src, targets in staged:
+        into = [t for t in targets if t]
+        picks = [_q(c) for c, t in zip(src.columns, targets) if t]
+        cur = conn.execute(
+            f"INSERT INTO {stage}.{_q(_STAGE)} ({', '.join(_q(c) for c in into)}, "
+            f"{_q(_VOL_COL)}) SELECT {', '.join(picks)}, ? FROM {stage}.{_q(src.table)}",
+            (label,))
+        n = max(cur.rowcount or 0, 0)
+        per_vol[label] = per_vol.get(label, 0) + n
+        total += n
+        conn.execute(f"DROP TABLE {stage}.{_q(src.table)}")
+    if not total:
+        conn.execute(f"DROP TABLE IF EXISTS {stage}.{_q(_STAGE)}")
+        return 0, {}, dropped
 
     grouped = [c for c in cols if c not in prov] or cols
     volcol = _volumes_col(cols)
-    select = ", ".join(_q(c) if c in grouped else f"MAX({_q(c)}) AS {_q(c)}" for c in cols)
-    conn.execute(f"DROP TABLE IF EXISTS {_q(name)}")
+    select = ", ".join(_q(c) if c in grouped else f"MAX({_q(c)})" for c in cols)
+    tableload.create(conn, name, cols + [volcol], col_types + [tableload.TEXT])
     conn.execute(
-        f"CREATE TABLE {_q(name)} AS SELECT {select}, "
-        f"group_concat(DISTINCT {_q(_VOL_COL)}) AS {_q(volcol)} "
-        f"FROM {_q(_STAGE)} GROUP BY {', '.join(_q(c) for c in grouped)}"
+        f"INSERT INTO {_q(name)} SELECT {select}, "
+        f"group_concat(DISTINCT {_q(_VOL_COL)}) "
+        f"FROM {stage}.{_q(_STAGE)} GROUP BY {', '.join(_q(c) for c in grouped)}"
     )
-    conn.execute(f"DROP TABLE IF EXISTS {_q(_STAGE)}")
-    return staged, per_vol
+    conn.execute(f"DROP TABLE {stage}.{_q(_STAGE)}")
+    return total, per_vol, dropped
+
+
+def _write_single(conn: sqlite3.Connection, name: str, source: tuple[str, Path],
+                  problems: list[str] | None = None) -> tuple[int, int]:
+    """An artifact only ONE volume produced: written through unchanged, with a
+    constant `volumes` column. (rows written, lines dropped)
+
+    Deliberately NOT folded: there is nothing to merge, and collapsing a volume's
+    own repeated rows is not this feature's job -- merging removes what the volumes
+    duplicate of each other, never what an artifact legitimately repeats. This is
+    also the path every LiveResponse JSON takes (it exists on the live volume only).
+    """
+    label, path = source
+    if path.suffix.lower() == ".json":
+        df = _read_json(path)
+        if df is None:
+            return 0, 0
+        df[_volumes_col(list(df.columns))] = label
+        wrote, df = _to_db(conn, name, df)
+        return (len(df) if wrote else 0), 0
+    cols = tableload.columns(path, _detect_sep(path))
+    if cols is None:
+        return 0, 0
+    shape = _load_csv(conn, name, path, extra={_volumes_col(cols): label},
+                      problems=problems)
+    if shape is None:
+        return 0, 0
+    return shape.rows, shape.skipped
 
 
 def _canonicalise_volumes(conn: sqlite3.Connection, name: str, volcol: str,
@@ -1033,6 +938,9 @@ def _empty_stats(unit: Unit) -> dict:
     return {"merged": unit.merged, "volumes": list(unit.labels),
             "artifacts": {}, "rows": {}, "unique": {}, "total_rows": 0,
             "merged_rows": 0, "tables": 0,
+            # lines with more fields than their header, not in the .db, per table
+            # (AE-123): the run's verdict says so, and report.txt names them
+            "dropped": {},
             # outputs this unit could not produce without raising (locked file,
             # no scratch database) -- carried to the parent, which owns the
             # verdict and, in a process pool, the only working log handlers
@@ -1077,6 +985,8 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
                                       f"merge in ({e})")
             return stats
     conn.executescript(_PRAGMA_MERGE)
+    stage = _stage_path(db_path)
+    tableload.attach_stage(conn, stage)
 
     xls = None
     if emit_xlsx:
@@ -1088,6 +998,7 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
                         f"writing the .db only: {e}")
             stats["not_built"].append(f"{xlsx_path.name}: locked, not written ({e})")
             if tmp_db is not None:          # the scratch db existed only for the .xlsx
+                tableload.detach_stage(conn, stage)
                 conn.close()
                 tmp_db.unlink(missing_ok=True)
                 return stats
@@ -1098,26 +1009,24 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
         for key in sorted(groups):
             sources = groups[key]
             name = _unique(names[key], used)
-            df = None
+            single = len(sources) == 1
             try:
-                if len(sources) == 1:       # nothing to merge: written through
-                    staged, df = _write_single(conn, name, sources[0])
+                if single:                  # nothing to merge: written through
+                    staged, drop = _write_single(conn, name, sources[0],
+                                                 stats["not_built"])
                     per_vol = unique = {sources[0][0]: staged}
                 else:
-                    staged, per_vol = _fold_group(conn, name, sources, roots, as_text=False)
+                    staged, per_vol, drop = _fold_group(conn, name, sources, roots,
+                                                        stats["not_built"])
                     unique = {}
             except Exception as e:  # noqa: BLE001
-                # Same fallback as the single-machine path: SQLite's INTEGER is
-                # signed 64-bit and some artifacts (Amcache file IDs) overflow it.
-                # Retry the WHOLE group as text -- a half-staged table cannot be
-                # topped up, it has to be rebuilt.
-                log.debug(f"merge: {name}: {e}; retrying as text")
-                try:
-                    staged, per_vol = _fold_group(conn, name, sources, roots, as_text=True)
-                    unique = {}
-                except Exception as e2:  # noqa: BLE001
-                    log.debug(f"merge: {name}: retry failed: {e2}")
-                    staged, per_vol, unique = 0, {}, {}
+                # No longer the int-past-64-bits retry of the pandas loader: a
+                # column is a number only when every value fits. What is left is
+                # a real failure, and the table is not in the .db -- said.
+                log.warning(f"[!] merge: {name}: NOT in the .db ({type(e).__name__}: {e})")
+                staged, per_vol, unique, drop = 0, {}, {}, 0
+            if drop:
+                stats["dropped"][name] = stats["dropped"].get(name, 0) + drop
             if on_step:
                 for _ in sources:           # one db-pass tick per input file
                     on_step()
@@ -1128,7 +1037,7 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
                 stats["rows"][label] = stats["rows"].get(label, 0) + n
                 stats["artifacts"][label] = stats["artifacts"].get(label, 0) + 1
             stats["total_rows"] += staged
-            if df is None:                  # folded: normalise `volumes` and count
+            if not single:                  # folded: normalise `volumes` and count
                 cols = [r[1] for r in conn.execute(f"PRAGMA table_info({_q(name)})")]
                 unique = _canonicalise_volumes(conn, name, cols[-1] if cols else "volumes",
                                                unit.labels)
@@ -1137,15 +1046,10 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
             stats["merged_rows"] += conn.execute(
                 f"SELECT COUNT(*) FROM {_q(name)}").fetchone()[0]
             if xls is not None:
-                # A written-through table read whole is still in hand; a folded
-                # one, or one streamed in slices, only exists in the .db and has
-                # to be streamed back out of it.
+                # Every table only exists in the .db: its sheet is streamed back
+                # out of it.
                 try:
-                    if df is not None:
-                        if df.shape[0] <= _XLSX_MAX_ROWS - 1 and df.shape[1] <= _XLSX_MAX_COLS:
-                            _append_rows(_sheet_open(xls, name, df.columns), df, 1)
-                            xlsx_written += 1
-                    elif _sheet_from_table(conn, xls, name):
+                    if _sheet_from_table(conn, xls, name):
                         xlsx_written += 1
                 except Exception as e:  # noqa: BLE001
                     log.debug(f"excel: sheet {name}: {e}")
@@ -1153,6 +1057,7 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
                     on_step()
     finally:
         stats["tables"] = db_written
+        tableload.detach_stage(conn, stage)
         try:
             conn.commit()
             # Staging is transient but its pages are not: dropping the table only
@@ -1236,11 +1141,13 @@ def _marker(unit: Unit) -> Path:
 
 
 def unit_cache_state(unit: Unit, emit_db: bool, emit_xlsx: bool,
-                     db_indexes: bool = True) -> tuple[bool, dict]:
+                     db_indexes: bool = True,
+                     fingerprint: tuple[str, dict[str, str]] | None = None) -> tuple[bool, dict]:
     """(is_cached, detail). Cached means the fingerprint matches AND every output
     that was asked for is physically there -- deleting a .db must rebuild it, not
-    be papered over by a marker that outlived the file it describes."""
-    digest, files = unit_fingerprint(unit, emit_db, emit_xlsx, db_indexes)
+    be papered over by a marker that outlived the file it describes. `detail`
+    carries the marker's `dropped` lines when it is cached."""
+    digest, files = fingerprint or unit_fingerprint(unit, emit_db, emit_xlsx, db_indexes)
     detail = {"inputs": len(files), "added": 0, "changed": 0, "removed": 0}
     wanted = [unit.output(".db")] if emit_db else []
     if emit_xlsx:
@@ -1259,18 +1166,26 @@ def unit_cache_state(unit: Unit, emit_db: bool, emit_xlsx: bool,
     if not all(p.is_file() for p in wanted):
         detail["missing_output"] = True
         return False, detail
+    dropped = prev.get("dropped")
+    detail["dropped"] = dropped if isinstance(dropped, dict) else {}
     return True, detail
 
 
 def _write_marker(unit: Unit, emit_db: bool, emit_xlsx: bool,
-                  db_indexes: bool = True) -> None:
-    digest, files = unit_fingerprint(unit, emit_db, emit_xlsx, db_indexes)
+                  db_indexes: bool, fingerprint: tuple[str, dict[str, str]],
+                  dropped: dict[str, int]) -> None:
+    """`fingerprint` is the one taken before the build read its inputs (AE-129:
+    hashing them again afterwards was a second full read of every input, 7 s on
+    a 15 GB unit). Taken first, it is the safe direction too: an input changed
+    while the build ran no longer matches, and the next run rebuilds. `dropped`
+    is kept so a run that finds the unit unchanged still says what is not in it."""
+    digest, files = fingerprint
     try:
         _marker(unit).write_text(jsonlib.dumps(
             {"fingerprint": digest, "engine": __version__,
              "built_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "emit_db": emit_db, "emit_xlsx": emit_xlsx, "db_indexes": db_indexes,
-             "files": files},
+             "files": files, "dropped": dropped},
             indent=0), encoding="utf-8")
     except OSError as e:
         log.debug(f"could not write {_marker(unit).name}: {e}")
@@ -1289,16 +1204,21 @@ def build_unit(unit: Unit, on_step: Callable[[], None] | None = None,
     """
     if not emit_db and not emit_xlsx:
         return _empty_stats(unit)
+    # Hashed once, before anything is read (AE-129): what the cache is checked
+    # against and what the marker records.
+    fingerprint = unit_fingerprint(unit, emit_db, emit_xlsx, db_indexes)
     if not force:
-        cached, detail = unit_cache_state(unit, emit_db, emit_xlsx, db_indexes)
+        cached, detail = unit_cache_state(unit, emit_db, emit_xlsx, db_indexes, fingerprint)
         if cached:
             st = _empty_stats(unit)
             st["cached"], st["inputs"] = True, detail["inputs"]
+            st["dropped"] = detail.get("dropped") or {}
             return st
     if not unit.merged:
         stats = _empty_stats(unit)
         stats["not_built"] = build(unit.primary, on_step=on_step, emit_db=emit_db,
-                                   emit_xlsx=emit_xlsx, db_indexes=db_indexes)
+                                   emit_xlsx=emit_xlsx, db_indexes=db_indexes,
+                                   dropped=stats["dropped"])
     else:
         stats = _build_merged(unit, on_step, emit_db, emit_xlsx, db_indexes)
     if stats["not_built"]:
@@ -1307,7 +1227,7 @@ def build_unit(unit: Unit, on_step: Callable[[], None] | None = None,
         # produced -- a locked .db is still THERE, just stale -- turns one locked
         # file into a case that is never rebuilt and never says why.
         return stats
-    _write_marker(unit, emit_db, emit_xlsx, db_indexes)
+    _write_marker(unit, emit_db, emit_xlsx, db_indexes, fingerprint, stats["dropped"])
     return stats
 
 

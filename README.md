@@ -233,8 +233,9 @@ machine's outputs were never built, no machine was detected at all, an original 
 not be hashed (a locked file, a folder that cannot be listed: `NOT HASHED` in
 `traces.txt`, tried again by the next run), something was left uncovered (a lateral
 output not written, a memory image left out, a parser manifest dropped, an event log
-left unstaged: `not_covered`), or the run's own summary could not be written (all
-eight named in `run-summary.{txt,json}`),
+left unstaged: `not_covered`), a CSV line with more fields than its header did not
+reach the `.db` (named under `NOT IN THE .db` in `report.txt`), or the run's own
+summary could not be written (all nine named in `run-summary.{txt,json}`),
 for `sweep` that a machine could not be searched or `--csv` could not be written. Not a failure, and not a clean result
 either. That verdict is decided in exactly one place — the `status` field of `run-summary.json`, which also carries a
 `schema_version`, the engine build, the run's start/end as ISO-8601 UTC and how long

@@ -339,6 +339,15 @@ def _consolidate_all(results, cfg: Config, root: Path,
                 failed.append(units[_idx][0].name)
                 broken.append({"unit": units[_idx][0].name, "stage": "consolidation",
                                "detail": str(err)[:200]})
+            for table, n in sorted((st.get("dropped") or {}).items()):
+                # Built, and not whole: lines with more fields than their header
+                # have no column to go to (AE-123). Not a broken output, an
+                # incomplete one -- the verdict says so, as for a lost member.
+                what = (f"{table}: {n} line(s) with more fields than the header, "
+                        f"not in the .db")
+                log_file_only(f"NOT IN THE DB {units[_idx][0].name}: {what}")
+                broken.append({"unit": units[_idx][0].name, "stage": "consolidation",
+                               "detail": what[:200]})
             for what in st.get("not_built") or []:
                 # No exception was raised: the .db or .xlsx was locked and the
                 # build degraded around it. In a process pool the worker's own

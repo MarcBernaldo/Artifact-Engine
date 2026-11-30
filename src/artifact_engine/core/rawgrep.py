@@ -109,8 +109,9 @@ def _engine_name(name: str, units: set[str]) -> bool:
     if low.startswith(".") and low.endswith(".consolidated"):
         return True
     stem, dot, ext = low.removeprefix("~$").rpartition(".")
-    if stem.endswith(".aeng-merge"):
-        stem = stem.removeprefix(".").removesuffix(".aeng-merge")
+    for scratch in (".aeng-merge", ".aeng-stage"):
+        if stem.endswith(scratch):
+            stem = stem.removeprefix(".").removesuffix(scratch)
     return bool(dot) and ext in _UNIT_OUTPUT_EXTS and stem in units
 
 

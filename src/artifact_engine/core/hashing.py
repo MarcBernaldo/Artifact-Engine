@@ -92,7 +92,8 @@ def root_machine_outputs(root: Path) -> set[str]:
     if _run_json_machine(root / "run.json"):
         out.add("web_metrics.html")
     for n in units:
-        out |= {f".{n}.consolidated", f".{n}.aeng-merge.db", f"~${n}.xlsx",
+        out |= {f".{n}.consolidated", f".{n}.aeng-merge.db", f".{n}.aeng-stage.db",
+                f"~${n}.xlsx",
                 *(f"{n}.{ext}" for ext in _UNIT_OUTPUT_EXTS)}
     return {x.lower() for x in out}
 
