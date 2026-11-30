@@ -5,6 +5,12 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.214 — 2026-11-30
+
+- CI's lint failed on v0.7.213: a docstring line of `core/asset_state.py` past
+  the 110-character limit, which ruff 0.17 (what CI installs) reports and the
+  local 0.16 did not. Rewrapped; no behaviour changes.
+
 ## v0.7.213 — 2026-11-30
 
 - The `.db` keeps every value as written (AE-123): a CSV is read once with the
