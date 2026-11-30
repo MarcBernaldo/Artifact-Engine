@@ -205,3 +205,58 @@ def test_a_set_of_lists_is_read_once_per_pass(tmp_path, monkeypatch):
         reads.clear()
         scheduler.run_all(machines, [reader], cfg, force=False)
         assert len(reads) == 2               # lists.txt and rules/a.yar, once each
+
+
+_NET_HANDLER = '''
+def run(ctx):
+    getattr(ctx, "internal_networks", ())
+'''
+
+
+def test_changed_internal_networks_rerun_the_parsers_that_read_them(tmp_path, monkeypatch):
+    """A parser that classifies addresses by the configured ranges stayed cached
+    when they changed: its table kept the old classification while the lateral
+    graph used the new (AE-128). An empty setting changes no record."""
+    mods = tmp_path / "mods"
+    mods.mkdir()
+    (mods / "aeng_probe_nets.py").write_text(_NET_HANDLER, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(mods))
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    vol = Volume(name="live", path=tmp_path, is_live=True)
+    m = Machine(name="h", os="linux", collector="uac", profile_id="uac",
+                path=tmp_path, source="src", volumes=[vol])
+    m.display = "h"
+    nets = ParserManifest(id="nets", os="linux", category="network",
+                          handler="aeng_probe_nets:run")
+    blind = ParserManifest(id="blind", os="linux", category="network", handler="x:run")
+    assert asset_state.reads_networks(nets) and not asset_state.reads_networks(blind)
+    assert asset_state.digest(nets, assets) == asset_state.NONE
+    called: list[str] = []
+
+    def fake_run_parser(parser, ctx, force=False):
+        if runner.is_cached(parser, ctx.out, force):
+            return runner.cached_run(parser, ctx.volume)
+        called.append(parser.id)
+        ctx.out.mkdir(parents=True, exist_ok=True)
+        runner.marker_path(ctx.out, parser.id).write_text(
+            runner.parser_fingerprint(parser), encoding="utf-8")
+        return runner.ParserRun(parser.id, ctx.volume, "ok", 0.1, "")
+
+    monkeypatch.setattr(runner, "run_parser", fake_run_parser)
+
+    def run(ranges):
+        called.clear()
+        cfg = Config(parse_processes=False, assets_dir=assets, internal_networks=ranges)
+        scheduler.run_all([m], [nets, blind], cfg, force=False)
+        return sorted(called)
+
+    assert run([]) == ["blind", "nets"]
+    out = scheduler._out_dir(m, "network")
+    assert asset_state.record_path(out, "nets").read_text(encoding="utf-8") == asset_state.NONE
+    assert run([]) == []
+    assert run(["198.51.100.0/24"]) == ["nets"]          # the reader only
+    assert run(["198.51.100.0/24"]) == []
+    assert run(["203.0.113.0/24", "198.51.100.0/24"]) == ["nets"]
+    assert run(["198.51.100.0/24", "203.0.113.0/24"]) == []     # order is not a change
+    assert run([]) == ["nets"]                           # back to none is a change too

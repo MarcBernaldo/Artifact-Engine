@@ -423,6 +423,7 @@ def run_all(machines: list[Machine], parsers: list[ParserManifest],
     by_id = {p.id: p for p in parsers}
     # One digest per set of lists for the whole pass, not one per task (AE-111).
     asset_memo: dict = {}
+    networks = tuple(cfg.internal_networks)
     to_run: list[_Task] = []
     rerun: set[tuple] = set()
     stale_keys: set[tuple] = set()
@@ -435,7 +436,7 @@ def run_all(machines: list[Machine], parsers: list[ParserManifest],
             stale_keys.add(key)
         elif runner.is_cached(t.parser, _out_dir(t.machine, t.parser.category), force):
             if not asset_state.unchanged(t.parser, _out_dir(t.machine, t.parser.category),
-                                         cfg.assets_dir, asset_memo):
+                                         cfg.assets_dir, asset_memo, networks):
                 # a list it reads was edited: run it, forced past its own marker
                 stale_keys.add(key)
             elif not any((*here, dep) in rerun for dep in t.parser.depends_on):
@@ -568,7 +569,7 @@ def run_all(machines: list[Machine], parsers: list[ParserManifest],
                     # ends: one edited while it runs is a change next time
                     out = _out_dir(t.machine, t.parser.category)
                     asset_states[_key(t)] = (asset_state.digest(t.parser, cfg.assets_dir,
-                                                                asset_memo),
+                                                                asset_memo, networks),
                                              asset_state.begin(out, t.parser.id))
                     fut = lanes[lane].submit(_run_task, _payload(t))
                     busy[lane] += 1

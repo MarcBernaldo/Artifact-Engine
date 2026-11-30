@@ -726,7 +726,10 @@ the config's declared CIDR ranges into a parser worker; a handler passes them to
 it re-fingerprinted every python parser (`runner._handler_closure` hashes the whole
 first-party import closure, and every handler imports `runner`) -- so the field was added
 once, deliberately, rather than one field at a time. Command/EZ-tool parsers hash the
-manifest only and were unaffected.
+manifest only and were unaffected. The ranges themselves are not in the fingerprint:
+a parser whose closure reads them (`asset_state.reads_networks`, 13 parsers) has them
+folded into its `.assets` record, so changing them re-runs those parsers and nothing
+else, and an empty setting leaves every record as it was (AE-128).
 
 ---
 

@@ -34,6 +34,14 @@ folder that did not exist yet when it was dispatched -- `begin` creates no
 folder -- leaves a marker and no record, and adopts too. Kept here, not in
 `runner`, because every handler imports `runner`, so a change there re-parses
 everything.
+
+THE CONFIGURED RANGES (AE-128). `internal_networks` is read at run time too, by
+the handlers that say which side of the perimeter an address is on: a change
+of the ranges left their tables classified by the old ones, while the lateral
+graph, rebuilt every run, used the new. A parser whose code names the setting
+has the ranges folded into this same digest -- only when there are some, so
+an empty setting (the default) leaves every record as it was and nothing is
+re-parsed on upgrade.
 """
 
 from __future__ import annotations
@@ -105,18 +113,35 @@ def _file_digest(f: Path) -> str:
     return h.hexdigest()
 
 
-def digest(parser: ParserManifest, assets: Path, memo: dict | None = None) -> str:
+# How a handler reads the setting: `getattr(ctx, "internal_networks")` or
+# `ctx.internal_networks`. Not the bare name: `runner`, which nearly every
+# handler imports, declares the field, and matching that took 130 parsers.
+_NETWORKS = re.compile(rb"""["']internal_networks["']|ctx\.internal_networks\b""")
+
+
+def reads_networks(parser: ParserManifest) -> bool:
+    """Whether the parser's code reads the `internal_networks` setting."""
+    return bool(parser.handler) and bool(
+        _NETWORKS.search(runner._handler_closure(parser.handler)))
+
+
+def digest(parser: ParserManifest, assets: Path, memo: dict | None = None,
+           networks: tuple[str, ...] = ()) -> str:
     """Digest of the content of every asset the parser reads; `NONE` when it reads
     none -- a state of its own, so a list that appears later, or the last one it
     read being deleted, is a change too. With `memo` (one dict per parse pass) a
-    set is read once for every parser that reads that same set."""
+    set is read once for every parser that reads that same set. `networks`, the
+    configured `internal_networks`, count for a parser that reads them."""
     names = used(parser, assets, memo)
-    if not names:
+    nets = tuple(sorted(networks)) if networks and reads_networks(parser) else ()
+    if not names and not nets:
         return NONE
-    key = tuple(names)
+    key = (tuple(names), nets)
     if memo is not None and key in memo:
         return memo[key]
     h = hashlib.sha1()
+    if nets:
+        h.update(("internal_networks\0" + ",".join(nets) + "\n").encode())
     for n in names:
         p = Path(assets) / n
         files = sorted(f for f in p.rglob("*") if f.is_file()) if p.is_dir() else [p]
@@ -129,12 +154,12 @@ def digest(parser: ParserManifest, assets: Path, memo: dict | None = None) -> st
 
 
 def unchanged(parser: ParserManifest, out_dir: Path, assets: Path,
-              memo: dict | None = None) -> bool:
+              memo: dict | None = None, networks: tuple[str, ...] = ()) -> bool:
     """True when the assets the parser reads are what it last ran with. A parser
     with a marker and no record adopts them as they are (see the module doc):
     every run dispatched since v0.7.160 leaves one, so a marker from before has
     none (or the crashed first run the module doc names)."""
-    now = digest(parser, assets, memo)
+    now = digest(parser, assets, memo, networks)
     path = record_path(out_dir, parser.id)
     try:
         return path.read_text(encoding="utf-8").strip() == now
