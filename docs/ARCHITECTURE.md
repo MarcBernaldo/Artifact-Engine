@@ -933,7 +933,8 @@ folder, not the host, so each output pairs with one unit however it is renamed -
 which is also how phase 0 skips them (`X.db`/`X.xlsx` beside a folder `X` holding
 `memory.image` is never an original) and how `aeng search` finds them at the case
 root (`sweep.find_case_databases`, which otherwise treats a root `.db` as the
-case's own state).
+case's own state -- unless the root's `run.json` names that unit: a machine
+detected at the root, or a live volume merged with its snapshots there, AE-132).
 
 Naming: after phase 3, `memory.name_memory_units` (called beside
 `name_evtx_drops`, both from `pipeline.detect` and `rename_parsed_drops`) renames

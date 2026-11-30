@@ -42,7 +42,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from artifact_engine.core import memgrep, retired_outputs, sqlite_ro
+from artifact_engine.core import hashing, memgrep, retired_outputs, sqlite_ro
 from artifact_engine.core import memory as memory_units
 from artifact_engine.core.memory import POINTER as MEMORY_POINTER
 from artifact_engine.logging_setup import get_logger
@@ -213,15 +213,23 @@ def find_case_databases(root: Path) -> list[tuple[str, Path]]:
     junctions pointing back up the tree, which `rglob` followed until Windows
     refused the path (an OSError on 3.10 that ended the whole search) and which
     showed one `.db` under dozens of paths (3.13).
+
+    AT THE ROOT a `.db` is a machine's only when the root's `run.json` names that
+    unit -- a machine detected at the root, or a live volume merged with its
+    snapshots in `<root>/C`, `<root>/VSS1` -- the rule phase 0 keeps it out of
+    custody by (v0.7.132). Every other root `.db` was dropped as the case's own
+    state, and with it the only machine of a case pointed at one collection
+    (AE-132).
     """
     out: list[tuple[str, Path]] = []
+    at_root = {u.lower() for u in hashing.root_units(root)}
     for p in _db_files(root):
         # A memory unit's database lies beside its folder, which may be the case
         # root itself (v0.7.89); anything else at the root is the case's own state.
         unit_db = (p.parent / p.stem / MEMORY_POINTER).is_file()
         if (p.parent / MEMORY_POINTER).is_file():
             continue                      # left inside a memory unit by v0.7.88: stale
-        if p.parent == root and not unit_db:
+        if p.parent == root and not unit_db and p.stem.lower() not in at_root:
             continue                      # the case's own state, not a machine
         if not (unit_db or (p.parent / "report.txt").is_file()
                 or (p.parent / "run.json").is_file() or _volume_runs(p.parent)):
@@ -233,7 +241,17 @@ def find_case_databases(root: Path) -> list[tuple[str, Path]]:
         if p.name.lower() == "case.db" and retired_outputs.is_one(p):
             continue
         out.append((p.stem, p))
-    return out
+    # A merged unit's `<coll>/HOST.db` makes the volume databases an earlier
+    # unmerged run left in `<coll>/C`, `<coll>/VSS1` stale (`consolidate.
+    # stale_outputs` reports them, never deletes them): searched too, every hit
+    # was told twice under one name, and the MCP tools opened the stale one.
+    kept = {db for _, db in out}
+    return [(label, db) for label, db in out
+            if not (db.parent / "run.json").is_file()
+            or db.parent.parent / f"{_VSS.sub('', db.stem)}.db" not in kept]
+
+
+_VSS = re.compile(r"_VSS\d+$", re.IGNORECASE)     # as consolidate's
 
 
 def _db_files(root: Path) -> list[Path]:

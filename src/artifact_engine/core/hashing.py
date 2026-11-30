@@ -79,6 +79,28 @@ def root_machine_outputs(root: Path) -> set[str]:
     folder, where the engine writes and overwrites these names. And the outputs
     a unit wrote under an EARLIER name (the case folder renamed, a drop renamed
     after a new majority host) are recorded once, as they were before."""
+    units = root_units(root)
+    if not units:
+        return set()
+    # report.build, findings.FINDINGS_CSV, scheduler._write_manifest,
+    # consolidate.Unit.output / _marker / the merge's scratch .db, and the side
+    # files SQLite and Excel keep beside an open .db/.xlsx
+    out = {"run.json", "report.txt", "findings.csv"}
+    # lin_web_metrics writes its panel in the MACHINE's folder, which is the root
+    # only for a machine detected there -- not for a merged unit, whose volumes
+    # keep theirs one level down (v0.7.189).
+    if _run_json_machine(root / "run.json"):
+        out.add("web_metrics.html")
+    for n in units:
+        out |= {f".{n}.consolidated", f".{n}.aeng-merge.db", f"~${n}.xlsx",
+                *(f"{n}.{ext}" for ext in _UNIT_OUTPUT_EXTS)}
+    return {x.lower() for x in out}
+
+
+def root_units(root: Path) -> set[str]:
+    """The units whose outputs the engine writes AT `root`, as their run.json
+    files name them: a machine detected at the root, and a live volume merged with
+    its snapshots in folders directly under it (see `root_machine_outputs`)."""
     units: set[str] = set()
     name = _run_json_machine(root / "run.json")
     if name:
@@ -96,21 +118,7 @@ def root_machine_outputs(root: Path) -> set[str]:
         live = [n for n in members if not _VSS_SUFFIX.search(n)]
         if live and len(members) > len(live):          # a live volume and a snapshot
             units.update(live)
-    if not units:
-        return set()
-    # report.build, findings.FINDINGS_CSV, scheduler._write_manifest,
-    # consolidate.Unit.output / _marker / the merge's scratch .db, and the side
-    # files SQLite and Excel keep beside an open .db/.xlsx
-    out = {"run.json", "report.txt", "findings.csv"}
-    # lin_web_metrics writes its panel in the MACHINE's folder, which is the root
-    # only for a machine detected there -- not for a merged unit, whose volumes
-    # keep theirs one level down (v0.7.189).
-    if name:
-        out.add("web_metrics.html")
-    for n in units:
-        out |= {f".{n}.consolidated", f".{n}.aeng-merge.db", f"~${n}.xlsx",
-                *(f"{n}.{ext}" for ext in _UNIT_OUTPUT_EXTS)}
-    return {x.lower() for x in out}
+    return units
 
 
 _BUF = 1024 * 1024  # 1 MiB

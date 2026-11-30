@@ -1,4 +1,5 @@
 """Searching a whole case for what one machine taught you."""
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -104,6 +105,52 @@ def test_the_cases_own_outputs_are_not_machines(tmp_path):
     (tmp_path / "case.db").write_bytes(b"")
     (tmp_path / "notes.db").write_bytes(b"")
     assert [label for label, _ in S.find_case_databases(tmp_path)] == ["HOST-01"]
+
+
+def _run_json(folder: Path, machine: str) -> None:
+    (folder / "run.json").write_text(json.dumps({"machine": machine, "runs": []}),
+                                     encoding="utf-8")
+
+
+def test_a_machine_detected_at_the_root_is_searched(tmp_path):
+    """`-p` pointed at one collection: the machine is the root, and its database,
+    report and run.json are written there. Dropped as the case's own state, the
+    case's only machine was never searched (AE-132)."""
+    db = _machine(tmp_path, "HOST-01", {"evtx_Security": [("t", "10.0.0.5", "jdoe")]})
+    for f in db.parent.iterdir():
+        f.rename(tmp_path / f.name)
+    db.parent.rmdir()
+    _run_json(tmp_path, "HOST-01")
+    (tmp_path / "notes.db").write_bytes(b"")        # still the case's own
+    assert [label for label, _ in S.find_case_databases(tmp_path)] == ["HOST-01"]
+    assert [h.machine for h in S.sweep(tmp_path, ["10.0.0.5"]).hits] == ["HOST-01"]
+
+
+def test_a_live_volume_merged_at_the_root_is_searched(tmp_path):
+    """A live volume and its snapshot in `<root>/C` and `<root>/VSS1`: their merged
+    unit's database is written at the root, named after the live machine (AE-132)."""
+    db = _machine(tmp_path, "HOST-01", {})
+    db.rename(tmp_path / db.name)
+    for vol, name in (("C", "HOST-01"), ("VSS1", "HOST-01_VSS1")):
+        (tmp_path / vol).mkdir(exist_ok=True)
+        _run_json(tmp_path / vol, name)
+    (tmp_path / "other.db").write_bytes(b"")
+    assert [label for label, _ in S.find_case_databases(tmp_path)] == ["HOST-01"]
+
+
+def test_volume_databases_a_merged_unit_replaced_are_not_searched(tmp_path):
+    """An earlier unmerged run left `C/HOST-01.db` and `VSS1/HOST-01_VSS1.db`; the
+    merged run wrote `HOST-01.db` above them. Searched too, each hit came twice
+    under one name and the MCP tools opened the stale copy (found by review)."""
+    for root in (tmp_path / "root", tmp_path / "below" / "coll"):
+        root.mkdir(parents=True)
+        db = _machine(root, "HOST-01", {})
+        db.rename(root / db.name)
+        for vol, name in (("C", "HOST-01"), ("VSS1", "HOST-01_VSS1")):
+            _machine(root, vol, {}).rename(root / vol / f"{name}.db")
+            _run_json(root / vol, name)
+        found = S.find_case_databases(root if root.name == "root" else tmp_path / "below")
+        assert [(label, db.parent == root) for label, db in found] == [("HOST-01", True)]
 
 
 def test_a_machine_named_case_below_the_root_is_searched(tmp_path):
