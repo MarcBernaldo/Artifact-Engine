@@ -15,7 +15,7 @@ refreshes and which only add context to a row -- `Geo` sits in `_webcommon`, whi
 two dozen parsers import for other things, so following them would re-run those
 on every update. The digest of the followed files' content, taken no later than
 the parser's dispatch, goes in `.<id>.assets` after every `ok` run -- `-` for one
-that reads none, so a list that appears later, or the last one it read being
+that reads none (nor the configured ranges, below), so a list that appears later, or the last one it read being
 deleted, is a change. Within one parse pass a set's digest is taken once, the
 first time a task needs it, and reused (`memo`, AE-111): 2,100 tasks re-read the
 same 4,436 files 2,100 times, 29 of the 33 s the pass took. A list edited after

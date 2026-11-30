@@ -729,8 +729,8 @@ first-party import closure, and every handler imports `runner`) -- so the field 
 once, deliberately, rather than one field at a time. Command/EZ-tool parsers hash the
 manifest only and were unaffected. The ranges themselves are not in the fingerprint:
 a parser whose closure reads them (`asset_state.reads_networks`, 13 parsers) has them
-folded into its `.assets` record, so changing them re-runs those parsers and nothing
-else, and an empty setting leaves every record as it was (AE-128).
+folded into its `.assets` record, so changing them re-runs those parsers and what
+depends on them, and an empty setting leaves every record as it was (AE-128).
 
 ---
 
@@ -1743,7 +1743,8 @@ directly via `_ctx(evidence, out)`.
   v0.7.160 the scheduler follows them beside it (`core/asset_state.py`): the
   assets a parser's code or command line names in full are hashed once per parse
   pass, the first time a task needs that set (AE-111), and kept in `.<id>.assets` after each `ok` run (`-` when it reads
-  none, so a list that appears or is deleted later counts), and a parser cached
+  neither a list nor the configured `internal_networks`, so a list that appears or is
+  deleted later counts), and a parser cached
   on its code whose assets changed re-runs, forced, with its dependents after it. The IP-origin
   databases and the Tor list are not followed (context `aeng update` refreshes,
   in a helper two dozen parsers import); a marker from before v0.7.160 adopts
