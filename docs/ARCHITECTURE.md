@@ -1237,9 +1237,10 @@ were artefacts of reading state as if it were events:
 - **A path without its folder is not evaluated.** A bare `\NAME.EXE` satisfies
   `Image|endswith` and fails every `startswith C:\Windows\...` filter: a false
   "system binary outside its folder" on each one. Prefetch takes the path from
-  `FilesLoaded` or skips the entry; a USN record takes its folder from the MFT (by
-  `ParentEntryNumber`, since MFTECmd fills `ParentPath` only when given the MFT) or is
-  skipped. ShimCache's `SYSVOL\` and `\??\` prefixes are read as `C:\`;
+  `FilesLoaded` or skips the entry; a USN record takes its folder from `ParentPath`,
+  which `art_usn` carries since AE-124 when the volume's `$MFT` was collected (MFTECmd
+  fills it only when given the MFT), else from `art_mft` by `ParentEntryNumber` (a
+  table parsed before AE-124), or is skipped. ShimCache's `SYSVOL\` and `\??\` prefixes are read as `C:\`;
   `\Windows\Sysnative\` as `\Windows\System32\`.
 - **Not evidence:** the trees `exec_hunt` skips (the collector's own copy of the volume,
   marked by `art_collection`, and `\Windows\WinSxS`) plus `\Windows\servicing`, the

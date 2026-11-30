@@ -1,7 +1,7 @@
 id: art_usn
 name: "USN journal ($J)"
-description: "NTFS change journal ($Extend/$UsnJrnl:$J): file creations, renames, deletions and writes with time and reason. MFTECmd."
-source: "$Extend/$J"
+description: "NTFS change journal ($Extend/$UsnJrnl:$J): file creations, renames, deletions and writes with time and reason, and each record's folder (ParentPath) resolved through the volume's $MFT when it was collected. MFTECmd."
+source: "$Extend/$J (+ $MFT for the folders)"
 kind: artifact
 os: windows
 category: filesystem

@@ -2,6 +2,8 @@ import json
 import logging
 from pathlib import Path
 
+import pytest
+
 from artifact_engine.core import consolidate
 from artifact_engine.core.detector import Machine, Volume
 from artifact_engine.core.runner import ParserContext, run_parser
@@ -515,6 +517,34 @@ def test_handler_usn_noop_without_journal(tmp_path):
     out = tmp_path / "CSVs"
     win_usn.run(_ctx(tmp_path, out))
     assert not (out / "art_usn.csv").exists()
+
+
+@pytest.mark.parametrize("with_mft", [True, False])
+def test_handler_usn_resolves_folders_through_the_volumes_mft(tmp_path, monkeypatch, with_mft):
+    """A USN record names its folder only by entry number; MFTECmd resolves it into
+    ParentPath only with the volume's $MFT (`-m`). Without it every row's folder
+    was empty (AE-124). A collection with no $MFT still parses, without `-m`."""
+    from artifact_engine.core import procs
+    from artifact_engine.handlers import win_usn
+    (tmp_path / "$Extend").mkdir()
+    (tmp_path / "$Extend" / "$UsnJrnl%3A$J").write_bytes(b"\x00")
+    if with_mft:
+        (tmp_path / "$MFT").write_bytes(b"FILE0")
+    (tmp_path / "MFTECmd").mkdir()
+    (tmp_path / "MFTECmd" / "MFTECmd.exe").write_bytes(b"")
+    seen = []
+
+    def run(cmd, timeout=None, **kw):
+        seen.append(cmd)
+        return 0, "", ""
+
+    monkeypatch.setattr(procs, "run", run)
+    win_usn.run(_ctx(tmp_path, tmp_path / "CSVs"))
+    cmd = seen[0]
+    if with_mft:
+        assert cmd[cmd.index("-m") + 1] == str(tmp_path / "$MFT")
+    else:
+        assert "-m" not in cmd
 
 
 def test_handler_timeline_noop_without_db(tmp_path):
