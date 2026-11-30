@@ -473,3 +473,15 @@ def test_a_junction_back_up_the_tree_lists_a_machine_once(tmp_path):
     _machine(tmp_path, "HOST-01", {})
     _winapi.CreateJunction(str(tmp_path), str(tmp_path / "HOST-01" / "L"))
     assert [label for label, _ in S.find_case_databases(tmp_path)] == ["HOST-01"]
+
+
+def test_a_snapshot_inside_a_machine_folder_is_its_own_machine(tmp_path):
+    """Unmerged, a snapshot found inside the live machine's folder is a machine of
+    its own: not a volume database a merged unit replaced (found by a raw test)."""
+    live = tmp_path / "HOST-01"
+    _machine(tmp_path, "HOST-01", {})
+    _run_json(live, "HOST-01")
+    _machine(live, "VSS1", {}).rename(live / "VSS1" / "HOST-01_VSS1.db")
+    _run_json(live / "VSS1", "HOST-01_VSS1")
+    assert sorted(label for label, _ in S.find_case_databases(tmp_path)) == [
+        "HOST-01", "HOST-01_VSS1"]

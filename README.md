@@ -154,6 +154,7 @@ aeng lateral -p "C:\path\to\the\evidence" # rebuild only the lateral-movement gr
 aeng sweep -p "C:\path\to\the\evidence" -q 10.0.0.5 -q bad.exe
 aeng sweep -p "C:\path\to\the\evidence" --ioc-file iocs.txt --csv sweep.csv
 aeng sweep -p "C:\path\to\the\evidence" -q bad.example.com --memory
+aeng sweep -p "C:\path\to\the\evidence" -q 10.0.0.5 --raw
 aeng list-parsers
 aeng list-profiles
 ```
@@ -204,6 +205,23 @@ bound by the disk. It does not see pages the image does not hold (paged out, or
 kept compressed by Windows), so "no hits" in memory is weaker than in a table.
 An image that could not be read counts as a machine not searched, and the
 sweep says how many images it read -- and warns when it found none.
+
+`--raw` reads every **evidence file** of every machine the same way, byte by
+byte, as ASCII/UTF-8 and UTF-16LE with the same value boundaries: the address in
+an event's free text that no column carries, a hostname in a log nobody parses,
+a path in a registry value outside every batch, an account in an application's
+own database. It reads the folder each machine's `.db` was built from, less what
+the engine wrote there (`CSVs`, the `.db`/`.xlsx`, `run.json`, `report.txt`...)
+and less the folders of other machines inside it. A hit is one file (table
+`raw_file`, column `<file> @0x<first offset> <encoding>`), with how many times
+the value occurs in it as `count` in `--csv`; a value in more than 100 files of a
+machine lists 100 and counts the rest. gzip files are inflated as they are read
+(rotated Linux logs; one cut short is searched up to the break and said); other
+compressed containers (zip, 7z, xz, E01...) are counted and passed over, and so
+is text a program kept compressed inside a file (Windows 10 prefetch). A file
+that could not be read leaves its machine not fully searched (exit `2`).
+Measured on four real cases: 16-18 GiB of evidence in 20-25 s with the disk
+cache warm, about 700-850 MiB/s on twelve processes.
 
 **Exit codes**: `0` clean · `1` the command could not do its job (for `setup`: a tool
 it could not make ready -- a download that failed, or a .NET runtime the host

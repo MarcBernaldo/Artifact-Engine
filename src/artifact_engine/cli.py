@@ -758,6 +758,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
 
     found = sweep.find_case_databases(root)
     memory = getattr(args, "memory", False)
+    raw = getattr(args, "raw", False)
     if not found and not (memory and find_images(root)):
         log.error(f"[!] no consolidated machine databases under {root}. "
                   f"Run `aeng run` first.")
@@ -792,11 +793,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                     f"{', '.join(short)}")
 
     log.info(f"[+] Sweeping {len(found)} machine(s)"
+             + (", their evidence files byte by byte" if raw else "")
              + (" and every memory image" if memory else "")
              + f" for {len(needles)} value(s)...")
     t = time.perf_counter()
     result = sweep.sweep(root, needles, include_collection=args.include_collection,
-                         memory=memory)
+                         memory=memory, raw=raw)
 
     by_machine: dict[str, list] = {}
     for h in result.hits:
@@ -806,9 +808,11 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         hits = by_machine[machine]
         log.info(f"    {machine}  {len(hits)} hit(s)")
         # A memory hit's column is its offset: one line per value and encoding
-        # there, not a hundred (--csv and -v carry each offset).
+        # there, not a hundred (--csv and -v carry each offset). A raw hit's is
+        # its file and the first offset: one line per value and file.
         def where(x):
-            col = x.column.split(" @", 1)[0] if x.table == "memory_image" else x.column
+            col = (x.column.split(" @", 1)[0] if x.table in ("memory_image", "raw_file")
+                   else x.column)
             return (x.table, col, x.needle)
 
         seen: set[tuple[str, str, str]] = set()
@@ -818,11 +822,12 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 continue
             if k not in seen:
                 seen.add(k)
-                same = sum(1 for x in hits if where(x) == k)
+                same = sum(x.count for x in hits if where(x) == k)
                 log.info(f"        {h.needle} in {k[0]}.{k[1]}"
                          + (f" x{same}" if same > 1 else ""))
             if args.verbose:
-                log.info(f"            {h.column}: {h.context}" if h.table == "memory_image"
+                log.info(f"            {h.column}: {h.context}"
+                         if h.table in ("memory_image", "raw_file")
                          else f"            {h.context}")
 
     # `--memory` over a case with no image it recognises reads exactly like a
@@ -834,6 +839,21 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             log.warning("[!] --memory: no memory image found (.raw/.mem/.vmem/.lime/"
                         ".mddramimage of 64 MiB or more, .dmp of 256 MiB or more) -- "
                         "memory was NOT searched")
+
+    # What the raw search read, and what it could not read inside: a compressed
+    # container searched as bytes finds nothing, and says so here.
+    if raw:
+        files = sum(f for f, _ in result.raw_read.values())
+        size = sum(b for _, b in result.raw_read.values())
+        log.info(f"[+] {files} evidence file(s) read ({size / 2**30:.1f} GiB)")
+        for machine, k in sorted(result.raw_compressed.items()):
+            log.info(f"[=] {machine}: {k} compressed container(s) (zip, 7z, E01...) "
+                     f"not searched inside")
+        for machine, k in sorted(result.raw_partial.items()):
+            log.info(f"[=] {machine}: {k} gzip file(s) cut short, searched up to the break")
+        for (machine, needle), more in sorted(result.raw_unlisted.items()):
+            log.info(f"[=] {machine}: {needle} in {more} more file(s), not listed "
+                     f"(--csv carries the count)")
 
     quiet = [m for m in result.searched if m not in by_machine]
     if quiet:
@@ -1577,6 +1597,11 @@ def build_parser() -> argparse.ArgumentParser:
     pw.add_argument("--include-collection", action="store_true",
                     help="also search the collector's own copy of the disk "
                          "(hidden by default; the count is always reported)")
+    pw.add_argument("--raw", action="store_true",
+                    help="also read every evidence file of every machine byte by "
+                         "byte (ASCII and UTF-16LE, any case; gzip inflated): finds "
+                         "what no parser turned into a column; measured, 16-18 GiB "
+                         "in 20-25 s with the disk cache warm")
     pw.add_argument("--memory", action="store_true",
                     help="also read every memory image byte by byte (ASCII and "
                          "UTF-16LE, any case): finds what no plugin turned into a "

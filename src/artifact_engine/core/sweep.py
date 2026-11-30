@@ -26,6 +26,12 @@ whose paths sit under such a tree (`art_collection`, written per machine by
 reported, because a hit that was hidden is not a hit that was absent.
 `include_collection=True` puts them back.
 
+THE EVIDENCE ITSELF (AE-135). With `raw=True` every evidence file of every
+machine is read byte by byte too (`core/rawgrep.py`): a hit there is the table
+`raw_file` and the column `<file> @0x<offset> <encoding>`, one per file, with
+how many times the value occurs in it as `count`. A file that could not be read
+makes its machine not fully searched.
+
 THE MEMORY ITSELF (v0.7.108). With `memory=True` every memory image in the case
 is also read byte by byte (`core/memgrep.py`): a hit there is the table
 `memory_image` and the column `<encoding> @0x<offset>`, under the same unit name
@@ -42,7 +48,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from artifact_engine.core import hashing, memgrep, retired_outputs, sqlite_ro
+from artifact_engine.core import hashing, memgrep, rawgrep, retired_outputs, sqlite_ro
 from artifact_engine.core import memory as memory_units
 from artifact_engine.core.memory import POINTER as MEMORY_POINTER
 from artifact_engine.logging_setup import get_logger
@@ -61,7 +67,9 @@ _NEEDLE_BATCH = 100
 # pasted a stray line and got 40,000 hits should be told which value did it.
 _SHORT_NEEDLE = 4
 
-SWEEP_CSV_COLUMNS = ["status", "needle", "machine", "table", "column", "context"]
+# `count` (AE-135): how many times the value occurs where the row says -- 1 for a
+# table cell or a memory offset, every occurrence in the file for a raw hit.
+SWEEP_CSV_COLUMNS = ["status", "needle", "machine", "table", "column", "context", "count"]
 
 
 @dataclass
@@ -71,6 +79,7 @@ class Hit:
     column: str
     needle: str
     context: str
+    count: int = 1          # occurrences: a raw file's hit stands for all of them
 
     def where(self) -> str:
         return f"{self.machine}:{self.table}.{self.column}"
@@ -92,6 +101,14 @@ class Sweep:
     unlisted: dict[tuple[str, str], int] = field(default_factory=dict)
     images: list[str] = field(default_factory=list)      # memory images read
     memory: bool = False                                  # were they asked for
+    # The raw evidence search (AE-135), per machine: files and bytes read,
+    # compressed containers passed over, gzip files read only up to a break,
+    # and files past `rawgrep.MAX_FILES` per value, counted and not listed.
+    raw: bool = False
+    raw_read: dict[str, tuple[int, int]] = field(default_factory=dict)
+    raw_compressed: dict[str, int] = field(default_factory=dict)
+    raw_partial: dict[str, int] = field(default_factory=dict)
+    raw_unlisted: dict[tuple[str, str], int] = field(default_factory=dict)
 
     @property
     def clean(self) -> bool:
@@ -245,9 +262,12 @@ def find_case_databases(root: Path) -> list[tuple[str, Path]]:
     # unmerged run left in `<coll>/C`, `<coll>/VSS1` stale (`consolidate.
     # stale_outputs` reports them, never deletes them): searched too, every hit
     # was told twice under one name, and the MCP tools opened the stale one.
+    # Not a snapshot inside a machine's folder that is its own machine (the
+    # folder above has a run.json: it is a machine, not a merged unit).
     kept = {db for _, db in out}
     return [(label, db) for label, db in out
             if not (db.parent / "run.json").is_file()
+            or (db.parent.parent / "run.json").is_file()
             or db.parent.parent / f"{_VSS.sub('', db.stem)}.db" not in kept]
 
 
@@ -425,15 +445,74 @@ def sweep_memory(root: Path, needles: list[str], result: Sweep) -> None:
                 result.unlisted[(label, needle)] = total - listed.get(needle, 0)
 
 
+def raw_machines(found: list[tuple[str, Path]]) -> dict[str, rawgrep.Machine]:
+    """For `rawgrep.search`: each machine's evidence folder (the folder its
+    database sits in), the folders of the OTHER machines inside it, and every
+    machine name, whose outputs are not evidence.
+
+    A memory unit is not one of them: its database lies beside its folder, in a
+    folder that may be another machine's (the case root), and `--memory` reads
+    its image -- which is left out of that machine's evidence too, not read twice
+    as a disk file. Two databases in one folder (a machine's, and one an earlier
+    run left under the name it had then) are one machine's evidence, read once,
+    under the name the folder's run.json gives, else the first."""
+    memory = [(label, db) for label, db in found
+              if (db.parent / db.stem / MEMORY_POINTER).is_file()]
+    images = {memory_units.image_of(db.parent / db.stem) for _, db in memory} - {None}
+    disks = [(label, db) for label, db in found if (label, db) not in memory]
+    folders = {db.parent for _, db in disks}
+    units = {label.lower() for label, _ in found}
+    out: dict[str, rawgrep.Machine] = {}
+    taken: set[Path] = set()
+    named = {base: (hashing._run_json_machine(base / "run.json") or "").lower()
+             for base in folders}
+    ordered = sorted(disks, key=lambda x: (x[1].parent, x[0].lower() != named[x[1].parent]))
+    for label, db in ordered:
+        base = db.parent
+        if base in taken:
+            continue
+        taken.add(base)
+        out[label] = rawgrep.Machine(
+            base, {f for f in folders if f != base and base in f.parents}, units, images)
+    return out
+
+
+def sweep_raw(found: list[tuple[str, Path]], needles: list[str], result: Sweep) -> None:
+    """Every machine's evidence files, read whole, into `result`."""
+    machines = raw_machines(found)
+    log.info(f"[+] Reading the evidence files of {len(machines)} machine(s)...")
+    for label, res in rawgrep.search(machines, needles).items():
+        base = machines[label].base
+        if res.errors:
+            why = (f"raw: {len(res.errors)} file(s) or folder(s) could not be read "
+                   f"(first: {res.errors[0]})")
+            result.unreadable.append((label, why))
+        result.raw_read[label] = (res.files, res.size)
+        if res.compressed:
+            result.raw_compressed[label] = res.compressed
+        if res.partial:
+            result.raw_partial[label] = res.partial
+        for needle, more in res.unlisted.items():
+            result.raw_unlisted[(label, needle)] = more
+        for h in res.hits:
+            try:
+                rel = h.file.relative_to(base)
+            except ValueError:
+                rel = h.file
+            result.hits.append(Hit(label, "raw_file", f"{rel} @0x{h.offset:x} {h.encoding}",
+                                   h.needle, h.context, h.count))
+
+
 def sweep(root: Path, needles: list[str], include_collection: bool = False,
-          memory: bool = False) -> Sweep:
+          memory: bool = False, raw: bool = False) -> Sweep:
     """Search every machine in the case for every needle -- and, with `memory`,
     the raw bytes of every memory image."""
     result = Sweep()
     wanted = [n.strip() for n in needles if n.strip()]
     if not wanted:
         return result
-    for label, db in find_case_databases(root):
+    found = find_case_databases(root)
+    for label, db in found:
         hits, why, hidden = sweep_database(label, db, wanted, include_collection)
         if why:
             result.unreadable.append((label, why))
@@ -442,6 +521,10 @@ def sweep(root: Path, needles: list[str], include_collection: bool = False,
         result.hits.extend(hits)
         if hidden:
             result.hidden[label] = hidden
+    if raw:
+        result.raw = True
+        # a machine whose database is locked still has its evidence to read
+        sweep_raw(found, wanted, result)
     if memory:
         result.memory = True
         sweep_memory(root, wanted, result)
@@ -458,11 +541,14 @@ def csv_rows(result: Sweep, needles: list[str]) -> list[list[str]]:
     otherwise "we checked twenty IOCs across twelve machines" is not something the
     file can support months later.
     """
-    rows = [["hit", h.needle, h.machine, h.table, h.column, h.context]
+    rows = [["hit", h.needle, h.machine, h.table, h.column, h.context, str(h.count)]
             for h in sorted(result.hits,
                             key=lambda h: (h.needle.lower(), h.machine, h.table, h.column))]
     struck = {h.needle for h in result.hits}
     searched = f"searched {len(result.searched)} machine(s)"
+    if result.raw:
+        files = sum(f for f, _ in result.raw_read.values())
+        searched += f", {files} evidence file(s) read"
     if result.memory:
         searched += f", {len(result.images)} memory image(s) read"
     rows += [["no_hits", n, "", "", "", searched]
@@ -474,9 +560,19 @@ def csv_rows(result: Sweep, needles: list[str]) -> list[list[str]]:
     rows += [["unlisted", n, m, "memory_image", "",
               f"{k} more hit(s) in the image, counted and not listed"]
              for (m, n), k in sorted(result.unlisted.items())]
+    rows += [["unlisted", n, m, "raw_file", "",
+              f"{k} more file(s) carry it, counted and not listed"]
+             for (m, n), k in sorted(result.raw_unlisted.items())]
+    rows += [["raw_skipped", "", m, "", "",
+              f"{k} compressed container(s) (zip, 7z, E01...) not searched inside"]
+             for m, k in sorted(result.raw_compressed.items())]
+    rows += [["raw_partial", "", m, "", "",
+              f"{k} gzip file(s) cut short, searched up to the break"]
+             for m, k in sorted(result.raw_partial.items())]
     rows += [["not_searched", "", m, "", "", why]
              for m, why in sorted(result.unreadable)]
-    return rows
+    width = len(SWEEP_CSV_COLUMNS)
+    return [r + [""] * (width - len(r)) for r in rows]
 
 
 def write_csv(result: Sweep, needles: list[str], path: Path) -> Path | None:

@@ -174,17 +174,29 @@ def _scan(image, needles: list[str], lo: int, hi: int) -> ImageResult:
     """The hits that START in [lo, hi) of `image`. The bytes read reach past both
     ends by a value's length and its context, so a value straddling the edge is
     whole here and its neighbour range, which does not own its start, skips it."""
-    result = ImageResult(counts=dict.fromkeys(needles, 0))
     pats = patterns(needles)
-    longest = max(len(p.data) for p in pats)
     first = max(0, lo - _CONTEXT - 2)
     try:
         with open(image, "rb") as fh:
             fh.seek(first)
-            buf = fh.read(hi - first + longest + _CONTEXT + 2)
+            buf = fh.read(hi - first + reach(pats))
     except OSError as e:
-        result.error = f"{type(e).__name__}: {e}"
-        return result
+        return ImageResult(counts=dict.fromkeys(needles, 0),
+                           error=f"{type(e).__name__}: {e}")
+    return scan_buffer(buf, first, lo, hi, needles, pats)
+
+
+def reach(pats: list[_Pattern]) -> int:
+    """Bytes a range is read past its end: the longest value and its context."""
+    return max(len(p.data) for p in pats) + _CONTEXT + 2
+
+
+def scan_buffer(buf: bytes, first: int, lo: int, hi: int, needles: list[str],
+                pats: list[_Pattern]) -> ImageResult:
+    """The hits that START in [lo, hi) of a stream, `buf` being its bytes from
+    offset `first`: what `_scan` does with a range of a file, and what a reader of
+    a compressed stream does with each piece it inflates."""
+    result = ImageResult(counts=dict.fromkeys(needles, 0))
     low = buf.lower()
     found: dict[tuple[str, str], list[MemoryHit]] = {}
     for start, k in _finder(pats)(low):

@@ -18,6 +18,7 @@ aeng lateral -p <dir>      # rebuild only lateral_movement.csv/.html (phase 5) f
 aeng sweep -p <dir> -q <value>         # find a value across every machine already consolidated
 aeng sweep -p <dir> --ioc-file <f> --csv <out>   # a whole IOC list, and the record it leaves
 aeng sweep -p <dir> -q <value> --memory          # ...and the raw bytes of every memory image
+aeng sweep -p <dir> -q <value> --raw             # ...and of every evidence file (AE-135)
 aeng list-parsers          # every loaded parser (id, os, cmd/py, description)
 aeng list-profiles         # every loaded detection profile
 ```
@@ -223,6 +224,9 @@ src/artifact_engine/
                          windows_memory (v0.7.113)
     memgrep.py           `sweep --memory`: every value in a memory image's raw
                          bytes, ASCII and UTF-16LE, by offset (v0.7.108)
+    rawgrep.py           `sweep --raw`: the same over every evidence file of every
+                         machine, gzip inflated, one hit per file with its count
+                         (AE-135)
     lateral.py           phase 5: cross-machine logon graph (csv + html)
     sigma_engine.py      compile SigmaHQ rules to SQLite queries (pysigma)
     sigma_prefilter.py   what a compiled rule needs a row to contain, so
@@ -1542,6 +1546,27 @@ Machines are `sweep.find_case_databases`, which since v0.7.167 keeps only a
 down for a merged host, whose `.db` sits above its volume folders) or a memory
 unit's: a UAC case held 487 SQLite files of the evidence besides its 4 machines,
 each reported by `aeng sweep` as a machine it could not read.
+
+`--raw` (AE-135, `sweep.raw_machines` + `core/rawgrep.py`) reads, for each of
+those machines, the folder its `.db` sits in: the files under it less the
+engine's outputs (`CSVs`/`JSONs`/`TXTs` trees and, in any folder holding a
+`run.json`, the run's own files and the `.db`/`.xlsx` named after a machine),
+less the folders of other machines found inside it (an unmerged snapshot) and of
+memory units (`--memory` reads those images), without entering a linked folder.
+Every file but a gzip one is split into `memgrep.CHUNK` ranges searched by one
+process pool (`rawgrep.workers`, up to twelve) with `memgrep.scan_buffer`, so one
+huge $MFT and fifty thousand small logs share the same workers; a gzip file is
+one task of that pool, inflated and searched piece by piece. gzip is inflated by hand
+(`rawgrep._inflate`: `gzip.open` drops what it inflated when the stream is cut
+short), member after member, in pieces of at most `CHUNK`; other compressed
+containers (`rawgrep.COMPRESSED`) are counted and passed over. Damage inside a
+member loses only the last `rawgrep._SALVAGE` bytes of input before it: the
+call that met it is fed again from a copy of the decompressor, a few bytes at a
+time. A memory unit is not a disk machine (its `.db` lies in a folder that may
+be another machine's, and its image is left out of that machine's files), and
+two databases in one folder read its evidence once, under the name its
+`run.json` gives. A machine whose database could not be opened still has its
+evidence read.
 
 ## 10b. Staying current (`aeng update`)
 
