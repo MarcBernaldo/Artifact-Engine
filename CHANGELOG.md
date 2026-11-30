@@ -5,6 +5,36 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.212 — 2026-11-30
+
+- `aeng sweep --raw` also reads every evidence file of every machine byte by
+  byte, as ASCII/UTF-8 and UTF-16LE, ignoring case, on value boundaries
+  (`core/rawgrep.py`, AE-135): what no parser turned into a column -- an address
+  in an event's free text, a hostname in a log nobody parses, a path in a
+  registry value outside every batch.
+  - The evidence is the folder each machine's `.db` was built from, less the
+    engine's outputs and the folders of other machines and memory units.
+  - A hit is one file (table `raw_file`, column `<file> @0x<first offset>
+    <encoding>`) with how many times the value occurs there; `--csv` gained a
+    trailing `count` column and `raw_skipped` / `raw_partial` rows; a value in
+    more than 100 files of a machine lists 100 and counts the rest.
+  - gzip is inflated as it is read, member after member; one cut short or
+    damaged is searched up to the break and said. Other compressed containers
+    (zip, 7z, xz, E01...) are counted and passed over. A file that could not be
+    read leaves its machine not fully searched (exit 2).
+  - Measured on four real cases: 16-18 GiB in 20-25 s with the disk cache warm.
+    With addresses from each machine's tables asked of the others in a KAPE
+    case, two of its machines carried three that no table of theirs holds.
+- `aeng sweep` and the MCP tools search a machine detected at the case root, and
+  a live volume merged with its snapshots in `<root>/C`, `<root>/VSS1`: a root
+  `.db` was always taken for the case's own state (AE-132). The volume databases
+  an earlier unmerged run left beside a merged unit are no longer searched
+  beside it (each hit was told twice, and the MCP tools opened the stale one).
+- `art_usn` carries each record's folder (`ParentPath`): MFTECmd is given the
+  volume's `$MFT` when it was collected (AE-124). It was empty in every row.
+  Measured: 17 s -> 30 s on a 0.5 GiB $MFT, 2 s -> 72 s on a 4.7 GiB one.
+  `art_usn` is re-parsed once.
+
 ## v0.7.211 — 2026-11-26
 
 - `art_reg_persistence` is read by RECmd with the engine's own batch,

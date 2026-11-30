@@ -75,17 +75,6 @@ Format: `### AE-NNN · state · title`, then dated notes (`- YYYY-MM-DD: ...`).
   and fix.
 - 2026-11-22: user: note what was discussed and do it next: keep and fix.
 
-### AE-132 · pendiente · `sweep` never searches a machine detected at the case root
-- 2026-11-26: found while releasing v0.7.210, there before it: `find_case_databases`
-  drops every `.db` directly at the case root that is not a memory unit's ("the
-  case's own state"), so a machine detected AT the root (v0.7.132: its `<unit>.db`,
-  report.txt and run.json are written there) is never searched by `aeng sweep` or
-  the MCP tools, and `aeng sweep` on such a case says it has no machine database.
-  Checked on a synthetic case: the root machine is not found, the same machine a
-  level down is. Fix: a root `.db` is a machine when the root's run.json names that
-  unit (the rule phase 0 has used since v0.7.132), tested for a machine at the root
-  and for a live volume merged with its snapshots in `<root>/C`, `<root>/VSS1`.
-
 ### AE-006 · hecha · Alert tables the report's Findings leave out
 - 2026-11-11: found while building `v_alerts` (AE-045). `findings.py` reads a
   `suspicious` or a `level`/`severity` column, and six `alert_` tables carry
@@ -357,13 +346,6 @@ in the code; none is fixed. Order: custody and evidence first.
 From the 2026-11-11 review of the project: the engine finds things, the analyst's
 way into a case is the weak side. The user works in the `.db` with a SQLite
 browser; the `.xlsx` is hardly used.
-
-### AE-124 · pendiente · art_usn with its folders
-- 2026-11-22: `handlers/win_usn.py` runs MFTECmd over `$J` without `-m <$MFT>`, so
-  `ParentPath` is empty in every row (9 local `.db`, 7.3 M rows). alert_win_sigma
-  rebuilds the folder from art_mft itself (`win_sigma._folders`); the analyst's table
-  has none. Pass the volume's `$MFT` when it is there, and measure what it adds to
-  the parse (MFTECmd loads the whole $MFT). Agreed by the user.
 
 ### AE-127 · pendiente · DFIR-IRIS: judge it, then connect the engine
 - 2026-11-22: user: keep `use_iris`, `iris_url` and `iris_token` in the local config
@@ -664,6 +646,27 @@ browser; the `.xlsx` is hardly used.
 ### AE-092 · bloqueada (evidencia) · MDATP threats and quarantine branch
 
 ## Closed
+
+### AE-135 · hecha · `sweep --raw`: the values in the evidence files themselves
+- 2026-11-30: asked by the user: sweep also searching the raw evidence, UTF
+  included, for the most matches even if slower. Done in v0.7.212
+  (core/rawgrep.py). Measured: 16-18 GiB a case in 20-25 s warm; the existing
+  table search, not the raw one, is what takes minutes on a large case. Not
+  read inside: xz/bz2/zip/7z/E01 containers (counted; one UAC case held 1,387
+  .xz, not looked at), Windows 10 compressed prefetch. The MCP sweep does not
+  offer it yet.
+
+### AE-132 · hecha · `sweep` never searches a machine detected at the case root
+- 2026-11-30: done in v0.7.212: a root .db is a machine's when the root's
+  run.json names that unit (hashing.root_units). Found by review: a merged
+  unit's stale volume databases were searched beside it; dropped, but not a
+  snapshot that is its own machine inside a machine folder.
+
+### AE-124 · hecha · art_usn with its folders
+- 2026-11-30: done in v0.7.212: `-m $MFT`. ParentPath filled in every row on
+  four real hosts (5.5 M, 420 k, 328 k, 298 k records); +13 s to +70 s a host,
+  the $MFT load. alert_win_sigma's rebuild from art_mft stays for tables parsed
+  before.
 
 ### AE-134 · hecha · Hindsight: every browser artifact in one table
 - 2026-11-26: asked by the user. Done in v0.7.211: art_browser_hindsight, the
