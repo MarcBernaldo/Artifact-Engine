@@ -272,7 +272,15 @@ failures are opposites — a hole is silent, while a parser over a damaged membe
 it, succeeds, and writes a table with nothing in it saying the bytes were wrong.
 
 Options: `--force` re-parses even if output already exists **and** rebuilds every
-consolidation output; `-v` is verbose.
+consolidation output; `-v` is verbose (for `sweep`, it also prints the text
+around each hit). `aeng -V` prints the version. `aeng install-menu --force`
+registers the right-click entry even on an interpreter known to end runs with no
+error (see [below](#if-the-run-dies-with-no-error-at-all)).
+
+**After `aeng update`, re-run a case with `--force` to use the new tools and
+rules.** The cache below follows a parser's code and the lists under `assets/`
+it names, not the tool binaries (`--tools`) or Hayabusa and its bundled rules:
+a case parsed before the update keeps the tables the old ones produced.
 
 Both phases are cached, on the same principle: a parser reports `cached` when it
 already ran, its manifest and code are unchanged, and nothing it reads
@@ -566,6 +574,9 @@ before, most kept the default in silence). An unknown key is warned about and ig
 |-----|---------|--------|
 | `tools_dir` | `<pkg>/tools` | Where the downloaded tool binaries live (~300 MB). |
 | `assets_dir` | `<pkg>/data/assets` | Where the geo databases and the community YARA set live (~250 MB). Point both elsewhere to keep regenerable bulk off the system disk or share it between installs. |
+| `sigma_rules_repo` | the public [artifact-engine-sigma](https://github.com/MarcBernaldo/artifact-engine-sigma) | A git URL or local path of extra Sigma rules `aeng update` mirrors (see [docs/CUSTOM_DETECTIONS.md](docs/CUSTOM_DETECTIONS.md)). `""` turns it off. |
+| `sigma_disk_repo` | the [MarcBernaldo/sigma](https://github.com/MarcBernaldo/sigma) fork | SigmaHQ's rules adapted to the engine's tables, mirrored by `aeng update` for `alert_win_sigma`, `alert_web` and `alert_log_sigma`. `""` turns it off. |
+| `sigma_disk_branch` | `aeng` | The branch of `sigma_disk_repo` that is mirrored. |
 | `max_workers` | CPU count (capped at 32) | Parallel workers (parsing and consolidation). Hard ceiling of **61** on Windows (64 elsewhere): Windows' process pool refuses more than 61, and pool sizing can hand back this many process workers AND this many thread workers at once, with the interpreter fault below reproduced around 128. A higher value is clamped with a warning. |
 | `avoid_vss` | `true` | `false` also parses each VSS snapshot as an extra volume (slower). |
 | `merge_vss` | `true` | With `avoid_vss: false`, consolidate a host's live volume and all its snapshots into **one** `.db`/`.xlsx`/`report.txt` instead of one per volume: each artifact becomes a single table with the rows the volumes share collapsed and a `volumes` column naming where each survivor was seen. Also *faster* than not merging (the `.xlsx` pass runs once per host, not once per snapshot). `false` keeps a separate database per snapshot. |

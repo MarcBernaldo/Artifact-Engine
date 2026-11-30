@@ -52,10 +52,9 @@ log = get_logger()
 # could not make ready, a failed download or a missing .NET runtime), 130 interrupted:
 #
 # 2 is the one worth naming. It means the command RAN and its answer is INCOMPLETE:
-# for `run` that also covers an acquisition that has not finished arriving, which
-# no phase opened -- see `core/arrival.py`.
-# for `run`, a parser errored or an acquisition did not extract whole; for `sweep`,
-# a machine could not be searched. Not a failure, and not a clean result either, and
+# for `run`, a parser errored or an acquisition did not extract whole -- or has not
+# finished arriving, which no phase opened (see `core/arrival.py`); for `sweep`, a
+# machine could not be searched. Not a failure, and not a clean result either, and
 # the difference is invisible to anything that only reads the exit code. Whatever
 # produces it must also say on the console what was missed.
 EXIT_INCOMPLETE = 2
