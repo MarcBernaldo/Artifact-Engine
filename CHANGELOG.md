@@ -5,6 +5,33 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.213 — 2026-11-30
+
+- The `.db` keeps every value as written (AE-123): a CSV is read once with the
+  `csv` module (`core/tableload.py`) instead of pandas, and nothing is
+  reinterpreted. Only an empty cell is NULL: `NA`, `NULL`, `None` stay words.
+  A column is INTEGER or REAL only when every value reads back as written, so
+  `0001`, `+0100`, `1.50` and `-0.0` keep their spelling and an integer column
+  with a blank stays INTEGER (it became REAL, `1234.0`). **`True`/`False` stay
+  words: pandas stored 1/0, so a query on `InUse = 1` is now `InUse = 'True'`.**
+  - A line with more fields than its CSV's header has no column to go to. It
+    was dropped without a word; now it is counted, `report.txt` names the table
+    under `NOT IN THE .db`, and the run is `incomplete`. An unreadable CSV
+    makes it `incomplete` too (it was a warning a pool worker sent nowhere).
+  - Measured on the 39 local machines of four real cases: the same tables,
+    columns and rows as before, no line dropped; what changed is booleans and
+    NA words. Speed level with pandas (45 s against 47 s on 1.4 GiB); the
+    inputs of a unit are hashed once per build instead of twice (AE-129).
+  - Every `.db` is rebuilt once on upgrade (no parser re-runs), and its
+    booleans change as above.
+- Changing `internal_networks` re-runs the 13 parsers that read the ranges, and
+  what depends on them (AE-128): their tables kept the old classification while
+  the lateral graph used the new. An empty setting changes nothing, and no
+  parser re-runs on upgrade.
+- README: the three Sigma settings in the configuration table, `-V`, `sweep -v`,
+  `install-menu --force`, and that a case parsed before `aeng update` needs
+  `--force` to use the new tools and Hayabusa rules (AE-126).
+
 ## v0.7.212 — 2026-11-30
 
 - `aeng sweep --raw` also reads every evidence file of every machine byte by

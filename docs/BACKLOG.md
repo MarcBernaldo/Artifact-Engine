@@ -18,24 +18,6 @@ Format: `### AE-NNN · state · title`, then dated notes (`- YYYY-MM-DD: ...`).
 
 ### Correctness
 
-### AE-123 · pendiente · Consolidation keeps every row and value as written
-- 2026-11-22: found in the whole-tool analysis, reproduced on a synthetic CSV.
-  `consolidate._read_csv` reads with `on_bad_lines="skip"` and pandas' default NA
-  list: a row with more fields than the header is dropped with no log line (5 rows
-  in, 4 in the `.db`); `NULL`, `NA`, `N/A`, `None` become NULL; `0001` becomes 1 and
-  `+0100` 100; an integer column with blanks becomes REAL (`1234.0`). In the local
-  `.db`s: pid/ppid/uid/ports are REAL in art_process_network, art_smb_client,
-  art_log_syslog, art_process_identity and art_web_errors.
-- Plan, prototyped on the same CSV: read every cell as text (`keep_default_na=False`,
-  only an empty cell is NULL); a column is INTEGER/REAL only when converting it back
-  gives the same text, integers with blanks stay INTEGER; count the skipped lines
-  (`on_bad_lines="warn"` raises one catchable ParserWarning per line) and put the
-  count in report.txt and the verdict. The prototype kept every value above; written
-  naively it is 2.3x slower (14.6 s against 6.4 s for 1 M rows), so the loader is
-  AE-129's (the machine `.db` stays, user 2026-11-22). Cost: the consolidation code
-  is in every unit's fingerprint, one full rebuild: one development with AE-125 and
-  AE-129.
-
 ### AE-125 · pendiente · One name and one type per concept in the engine tables
 - 2026-11-22: column census of the 72 engine tables in the 46 local `.db` (names
   and types only): no retired name, every name snake_case. Left to unify:
@@ -63,17 +45,6 @@ Format: `### AE-NNN · state · title`, then dated notes (`- YYYY-MM-DD: ...`).
   with datetimes. One ISO shape per `_utc` column.
 - Cost: the renames re-parse their parsers; the types are consolidation (one rebuild
   with AE-123).
-
-### AE-128 · pendiente · `internal_networks` and the parse cache
-- 2026-11-22: reproduced: a parser that reads `ctx.internal_networks` stays `cached`
-  when the ranges change (neither the fingerprint nor asset_state sees the config),
-  so its table keeps the old classification while the lateral graph, rebuilt every
-  run, uses the new one. Seven handlers read it. It matters only for an estate that
-  uses public addresses inside its own network (universities, some administrations);
-  the key is empty by default. Keep: record the ranges beside the marker as `.assets`
-  does, outside `runner`. Remove: the key, its seven uses and the docs. Proposed: keep
-  and fix.
-- 2026-11-22: user: note what was discussed and do it next: keep and fix.
 
 ### AE-006 · hecha · Alert tables the report's Findings leave out
 - 2026-11-11: found while building `v_alerts` (AE-045). `findings.py` reads a
@@ -432,6 +403,13 @@ browser; the `.xlsx` is hardly used.
   keep it and do (a), (b), (c), measuring each on a real case.
 - 2026-11-22: user: the machine `.db` stays and is optimised as proposed, next; the
   case-level case.db goes now (AE-131).
+- 2026-11-30: v0.7.213 did (a) with AE-123 -- speed level with pandas, the gain
+  being fidelity -- and (c). Measured: hashing a unit's inputs is ~1.6 GiB/s
+  (7 s on the largest local unit), loading is the cost (489 s for an 11.5 GiB
+  unit, single-threaded: the csv parse is the floor). Left: (b) rebuild only
+  the tables whose input changed (re-runs after one parser changed), and
+  loading a unit's tables in parallel (estimated 489 s -> ~300 s on that
+  unit; less where units already run side by side). Asked of the user.
 
 ### AE-111 · hecha · The scheduler hashes the rule sets once per task, in the parent
 - 2026-11-12 measured (30 synthetic machines with nothing to parse, the real
@@ -610,19 +588,6 @@ browser; the `.xlsx` is hardly used.
   characters. Move the history and the measurements to the CHANGELOG (or ADRs)
   and keep what a contributor needs; it is also what every session reads.
 
-### AE-126 · pendiente · Documentation fixes from the 2026-11-22 analysis
-- The README's configuration table lacks `sigma_rules_repo`, `sigma_disk_repo` and
-  `sigma_disk_branch` (only docs/CUSTOM_DETECTIONS.md has them).
-- Not mentioned anywhere: `-V`/`--version`, `install-menu --force`, `sweep -v`.
-- `cli.py`: the exit-code comment above `EXIT_INCOMPLETE` has its sentences out of
-  order.
-- `runner.parser_fingerprint` says a tool-binary update is "handled separately by
-  `aeng setup`": it is not. Say there, and in the README's caching paragraph, that a
-  case parsed before `aeng update` needs `--force` to use the new tools or rules
-  (AE-130).
-- `.claude/NEXT.md` (not docs, session state) was a release behind.
-- The large part stays in AE-056 and AE-057.
-
 ### Waiting on the user
 
 ### AE-070 · bloqueada (usuario) · Close Dependabot PRs #7 and #8 on GitHub
@@ -646,6 +611,23 @@ browser; the `.xlsx` is hardly used.
 ### AE-092 · bloqueada (evidencia) · MDATP threats and quarantine branch
 
 ## Closed
+
+### AE-128 · hecha · `internal_networks` and the parse cache
+- 2026-11-30: done in v0.7.213: the ranges are folded into the `.assets` record
+  of the 13 parsers whose closure reads them (`asset_state.reads_networks`);
+  empty setting, no record changes.
+
+### AE-123 · hecha · Consolidation keeps every row and value as written
+- 2026-11-30: done in v0.7.213 (core/tableload.py). Review found four ways a
+  value changed through SQLite (REAL staged then written as text, NUMERIC,
+  -0.0, a 4,300-digit int()): fixed, each with a test. Measured on 39 local
+  machines: same tables/columns/rows, no line dropped, booleans and NA words
+  now as written.
+
+### AE-126 · hecha · Documentation fixes from the 2026-11-22 analysis
+- 2026-11-30: done in v0.7.213, but for `runner.parser_fingerprint`'s
+  docstring: every handler's fingerprint hashes runner, so that sentence goes
+  in with the next real change to runner.
 
 ### AE-135 · hecha · `sweep --raw`: the values in the evidence files themselves
 - 2026-11-30: asked by the user: sweep also searching the raw evidence, UTF
