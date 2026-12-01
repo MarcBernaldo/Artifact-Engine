@@ -390,7 +390,7 @@ browser; the `.xlsx` is hardly used.
 
 ### Engine and performance (measure first)
 
-### AE-129 · pendiente · What consolidation costs
+### AE-129 · hecha · What consolidation costs
 - 2026-11-22: one real case: consolidation 457 s against 270 s of parsing; its
   largest `.db` 15.9 GB and 37.8 M rows. A unit is rebuilt whole when one input
   changes, and a rebuild hashes every input twice (`unit_cache_state`, then
@@ -412,6 +412,8 @@ browser; the `.xlsx` is hardly used.
   unit; less where units already run side by side). Asked of the user.
 - 2026-11-30: user: booleans stay as written (True/False); do both (b) and the
   parallel load.
+- 2026-12-01: done in v0.7.215: the parallel load (195 s -> 118 s, 418 s -> 292 s)
+  and the incremental rebuild (104 s -> 2 s for one small changed input).
 
 ### AE-111 · hecha · The scheduler hashes the rule sets once per task, in the parent
 - 2026-11-12 measured (30 synthetic machines with nothing to parse, the real
@@ -574,7 +576,7 @@ browser; the `.xlsx` is hardly used.
   synthetic case built by a script so the whole pipeline runs end to end with no
   real evidence; the procedure written down in CONTRIBUTING.md.
 
-### AE-056 · pendiente · Documentation for the person using the tool
+### AE-056 · hecha · Documentation for the person using the tool
 - 2026-11-11: the README (916 lines) serves the user, the contributor and the
   design record at once. Wanted by the user: easier to reach and to follow.
   - README of about 150 lines: what it is, install, first run, where to go next.
@@ -586,6 +588,10 @@ browser; the `.xlsx` is hardly used.
   - Ask the user whether the guide is wanted in Spanish.
 - 2026-11-30: user: in English; understandable, only what is needed to use the
   tool; drop text that adds nothing (e.g. statements that no real data is used).
+- 2026-12-01: done in v0.7.215: README of 114 lines, `docs/GUIDE.md` (with the
+  SQL queries and the glossary), `docs/THIRD_PARTY.md`. Left for later: a
+  config reference beyond the guide's table, `aeng run --help` examples, and
+  the atlas on GitHub Pages.
 
 ### AE-057 · pendiente · ARCHITECTURE.md says how it works today
 - 2026-11-11: 23,000 words, 138 version mentions, one table cell of 5,373

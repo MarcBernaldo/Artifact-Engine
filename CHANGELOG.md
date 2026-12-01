@@ -5,6 +5,34 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.215 — 2026-12-01
+
+- Consolidation is faster (AE-129):
+  - A machine's tables load side by side in worker processes and are copied
+    into its `.db` in order, so the `.db` is the same. Measured on two real
+    units: 195 s -> 118 s and 418 s -> 292 s. `parse_processes: false` keeps
+    the load serial.
+  - When only some of a machine's inputs changed (a parser re-ran), a
+    `.db`-only build reloads only those tables and keeps the rest, giving the
+    `.db` a full build gives. Measured on a real 78-table unit: 104 s in full,
+    2 s when one small input changed. Anything it cannot vouch for (an `.xlsx`,
+    `--force`, other code or settings, a `.db` changed or open in another
+    program) is a full build.
+- Fixes found on the way:
+  - Two inputs whose names differ only in case (`Foo.csv`, `foo.csv`) were one
+    table, the second dropping the first. Table names are now unique without
+    case, as SQLite compares them.
+  - A merged unit found unchanged wrote its `report.txt` with every volume
+    count at zero; it now reports the counts it was built with.
+  - A consolidation that stopped part way could leave its marker behind and
+    be taken for a finished one by the next run; the marker now goes first.
+- Documentation (AE-056): the README is a short introduction, and
+  [docs/GUIDE.md](docs/GUIDE.md) is the user guide: preparing a case, the
+  outputs and where to start, SQL queries to start with, the summary's words,
+  `sweep`, memory images, detections, configuration, the MCP server and
+  troubleshooting. The third-party table moved to `docs/THIRD_PARTY.md`.
+- Every unit's `.db` is rebuilt once on upgrade (no parser re-runs).
+
 ## v0.7.214 — 2026-11-30
 
 - CI's lint failed on v0.7.213: a docstring line of `core/asset_state.py` past
