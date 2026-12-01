@@ -161,7 +161,7 @@ def test_installed_software_without_a_name_is_left_out(tmp_path, monkeypatch):
     W.run_installed(ctx)
 
     assert _rows(ctx.out, "art_reg_installed.csv") == [
-        {"name": "TunnelX", "version": "2.1", "publisher": "Example Ltd", "install_date": "20260102",
+        {"name": "TunnelX", "version": "2.1", "publisher": "Example Ltd", "install_date": "2026-01-02",
          "install_location": r"C:\Program Files\TunnelX", "install_source": "",
          "uninstall": r"C:\Program Files\TunnelX\uninst.exe", "key": "TunnelX",
          "key_last_write_utc": "2026-01-02 03:04:05"}]
@@ -194,3 +194,12 @@ def test_without_recmd_or_hives_it_skips(tmp_path, monkeypatch):
     (empty / "Users" / "Public").mkdir(parents=True)
     with pytest.raises(HandlerSkip, match="no user hives"):
         W.run(_ctx(empty, tmp_path))
+
+
+def test_an_install_date_is_a_date_and_anything_else_is_kept():
+    """AE-125: `YYYYMMDD` is a date, not a number (INTEGER on one host, REAL on
+    another); what is not one is kept as the installer wrote it."""
+    assert W._install_date("20260102") == "2026-01-02"
+    assert W._install_date(" 20261399 ") == "20261399"
+    assert W._install_date("2/3/2020") == "2/3/2020"
+    assert W._install_date(None) == ""

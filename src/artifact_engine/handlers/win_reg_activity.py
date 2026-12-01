@@ -41,6 +41,7 @@ import csv
 import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 from artifact_engine.core import procs
@@ -210,6 +211,19 @@ def run(ctx) -> None:
     write_csv(ctx.out, "art_reg_recent_docs.csv", RECENT_HEADER, _unique(acc["recent"]))
 
 
+def _install_date(value) -> str:
+    """An Uninstall key's `InstallDate`, `YYYYMMDD` as installers write it, as
+    `YYYY-MM-DD` (AE-125): a date, not a number -- read as one it was INTEGER on one
+    host and REAL on another. Anything else an installer wrote is kept as written."""
+    v = str(value or "").strip()
+    if len(v) == 8 and v.isdigit():
+        try:
+            return datetime.strptime(v, "%Y%m%d").strftime("%Y-%m-%d")  # noqa: DTZ007 - a date
+        except ValueError:
+            pass
+    return v
+
+
 def run_installed(ctx) -> None:
     hive = Path(ctx.evidence) / "Windows" / "System32" / "config" / "SOFTWARE"
     if not hive.is_file():
@@ -218,7 +232,7 @@ def run_installed(ctx) -> None:
     if got is None:
         raise RuntimeError("RECmd failed on the SOFTWARE hive")
     rows = [[(r.get("DisplayName") or "").strip(), (r.get("DisplayVersion") or "").strip(),
-             (r.get("Publisher") or "").strip(), (r.get("InstallDate") or "").strip(),
+             (r.get("Publisher") or "").strip(), _install_date(r.get("InstallDate")),
              (r.get("InstallLocation") or "").strip(), (r.get("InstallSource") or "").strip(),
              (r.get("UninstallString") or "").strip(), (r.get("KeyName") or "").strip(),
              utc(r.get("Timestamp"))]

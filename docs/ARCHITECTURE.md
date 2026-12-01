@@ -623,7 +623,8 @@ The same sweep over the `win_*` handlers gives:
   `art_mem_processes.{start,end}` with every time column of the `mem_*`
   Volatility tables (written `YYYY-MM-DD hh:mm:ss.ffffff UTC`). Not an offset but no
   zone to state either: `art_reg_installed.install_date` is the installer's own
-  `YYYYMMDD` string, a date with no time.
+  `YYYYMMDD`, a date with no time, written `YYYY-MM-DD` (AE-125; anything else an
+  installer wrote stays as written).
 - `_local` — `art_pca.last_executed_local` (Windows writes `PcaAppLaunchDic.txt` in the
   host's zone with no offset in the string) and `art_pca_general.timestamp_local` (the
   same service's run records, written the same way: Microsoft documents neither), `art_tasks.created_local`
