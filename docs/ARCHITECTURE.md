@@ -621,7 +621,10 @@ The same sweep over the `win_*` handlers gives:
   as written: `2026-05-19 11:22:33.000 +00:00`, and the handler renders UTC only
   because it passes `-U`, which is a flag and not a property of the column), and
   `art_mem_processes.{start,end}` with every time column of the `mem_*`
-  Volatility tables (written `YYYY-MM-DD hh:mm:ss.ffffff UTC`). Not an offset but no
+  Volatility tables (written `YYYY-MM-DD hh:mm:ss.ffffff UTC`; the process-network tables
+  built from them, `art_mem_process_network` and `art_linmem_process_network`, write
+  their `_utc` columns `YYYY-MM-DD HH:MM:SS` like every other source of that table,
+  AE-125). Not an offset but no
   zone to state either: `art_reg_installed.install_date` is the installer's own
   `YYYYMMDD`, a date with no time, written `YYYY-MM-DD` (AE-125; anything else an
   installer wrote stays as written).

@@ -1363,7 +1363,7 @@ def test_handler_process_network_netstat_without_ss_and_ps_lstart(tmp_path):
     by = {(r["pid"], r["proto"]): r for r in rows}
     db = by[("1557", "tcp")]
     assert (db["user"], db["start_local"], db["command_line"], db["state"], db["local_port"],
-            db["source"]) == ("mysql", "Fri May 22 15:21:00 2026",
+            db["source"]) == ("mysql", "2026-05-22 15:21:00",
                               "/usr/sbin/mariadbd --basedir=/usr", "LISTEN", "3306", "uac/netstat")
     assert by[("", "udp")]["local_port"] == "68"            # a socket with no owner is kept
     assert by[("1", "")]["command_line"] == "/sbin/init"          # init holds no socket: its own row

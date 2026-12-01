@@ -50,6 +50,17 @@ def lstart_utc(started: str, zone: ZoneInfo | None) -> str:
     return wall.replace(tzinfo=zone).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def lstart_local(started: str) -> str:
+    """`ps` lstart (`Thu Jun 18 10:00:00 2026`) as `2026-06-18 10:00:00`, still the
+    host's local time: the shape a time column has, so it sorts (AE-125). The text
+    as it was if it is not one."""
+    try:
+        return datetime.strptime(" ".join(started.split()), "%a %b %d %H:%M:%S %Y") \
+            .strftime("%Y-%m-%d %H:%M:%S")  # noqa: DTZ007 - local on purpose
+    except ValueError:
+        return started
+
+
 def _parse_ps_lstart(lines: list[str], rows: list[list]) -> None:
     for ln in lines:
         parts = ln.split()
@@ -129,7 +140,7 @@ def run(ctx) -> None:
     zone = host_zone(Path(ctx.evidence))
     procs: dict[str, dict] = {}
     for pid, user, started, command in ps:
-        procs[pid] = {"user": user, "start_local": started,
+        procs[pid] = {"user": user, "start_local": lstart_local(started),
                       "start_utc": lstart_utc(started, zone), "command_line": command,
                       "process": Path(command.split(" ", 1)[0]).name if command else ""}
     for d in pid_dirs(lr / "process" / "proc"):

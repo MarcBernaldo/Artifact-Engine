@@ -83,7 +83,8 @@ def _windows_lines(rows: list[dict]) -> list[str]:
 
     out = []
     for r in sorted(channels, key=key)[:_MAX_ROWS]:
-        first, last = _s(r, "first_event_utc"), _s(r, "last_event_utc")
+        # the days: the table has the second (AE-125), the window is read in days
+        first, last = _s(r, "first_event_utc")[:10], _s(r, "last_event_utc")[:10]
         span = f"{first} .. {last}" if first and last else "-"
         total = _s(r, "span_days")
         seen = f"{_s(r, 'days_with_events')}/{total}d with events" if total else ""

@@ -87,10 +87,10 @@ def test_velociraptor(tmp_path):
     r = rows[0]
     assert (r["process"], r["user"], r["sha256"], r["start_utc"], r["parent"],
             r["parent_command_line"], r["remote_scope"], r["source"]) == \
-        ("p.exe", "EXAMPLE\\jdoe", "a" * 64, "2024-01-02T03:04:05Z", "svchost.exe",
+        ("p.exe", "EXAMPLE\\jdoe", "a" * 64, "2024-01-02 03:04:05", "svchost.exe",
          "svchost -k x", "public", "velociraptor/netstat")
     assert (r["elevated"], r["signature"], r["signer"], r["socket_created_utc"]) == \
-        ("true", "trusted", "Example Corp", "2024-01-02T03:05:00Z")
+        ("true", "trusted", "Example Corp", "2024-01-02 03:05:00")
     quiet = rows[2]
     assert (quiet["process"], quiet["elevated"], quiet["parent"], quiet["local_port"]) == \
         ("quiet.exe", "false", "svchost.exe", "")
@@ -151,14 +151,14 @@ def test_uac(tmp_path):
     r = next(x for x in rows if x["pid"] == "42")
     assert (r["process"], r["user"], r["path"], r["md5"], r["start_local"], r["parent"],
             r["remote_scope"], r["source"]) == \
-        ("curl", "jdoe", "/usr/bin/curl", "d" * 32, "Tue May 26 16:08:00 2026", "systemd",
+        ("curl", "jdoe", "/usr/bin/curl", "d" * 32, "2026-05-26 16:08:00", "systemd",
          "public", "uac/ss")
     assert r["start_utc"] == ""             # no zone in the acquisition: no guess
     (tmp_path / "[root]" / "etc").mkdir(parents=True)
     (tmp_path / "[root]" / "etc" / "timezone").write_text("Europe/Madrid\n", encoding="utf-8")
     L.run(_ctx(tmp_path, out))
     r = next(x for x in _read(out) if x["pid"] == "42")
-    assert (r["start_local"], r["start_utc"]) == ("Tue May 26 16:08:00 2026",
+    assert (r["start_local"], r["start_utc"]) == ("2026-05-26 16:08:00",
                                                       "2026-05-26 14:08:00")
 
 
@@ -189,6 +189,7 @@ def test_memory(tmp_path):
     M.run(_ctx(tmp_path / "HOST-01_memory", out))
     rows = _read(out)
     assert [(r["pid"], r["proto"]) for r in rows] == [("700", "tcp"), ("600", "udp6")]
+    t0 = "2024-01-02 03:04:05"         # Volatility's `... UTC`, in the one shape
     assert rows[0]["socket_created_utc"] == t0
     r = rows[0]
     assert (r["process"], r["command_line"], r["parent"], r["start_utc"], r["remote_scope"],
@@ -237,3 +238,23 @@ def test_one_table_name_and_header_everywhere():
         src = (Path(__file__).resolve().parents[1] / "src" / "artifact_engine" / "handlers"
                / (handler.split(":")[0].rsplit(".", 1)[1] + ".py")).read_text(encoding="utf-8")
         assert "_procnet.TABLE, _procnet.HEADER" in src
+
+
+def test_every_utc_time_is_written_in_one_shape():
+    """AE-125: RFC 3339 (`...T...Z`, Velociraptor), Volatility's `... .ffffff UTC`
+    and an explicit offset all become `YYYY-MM-DD HH:MM:SS` UTC, so the column sorts;
+    what is not a time is kept as written."""
+    from artifact_engine.handlers._procnet import _utc
+
+    assert _utc("2024-01-02T03:04:05Z") == "2024-01-02 03:04:05"
+    assert _utc("2024-01-02 03:04:05.123456 UTC") == "2024-01-02 03:04:05"
+    assert _utc("2024-01-02T05:04:05+02:00") == "2024-01-02 03:04:05"
+    assert _utc("2024-01-02 03:04:05") == "2024-01-02 03:04:05"
+    assert _utc("N/A") == "N/A" and _utc(None) == ""
+
+
+def test_a_windows_time_to_the_100_ns_is_read_too():
+    """EvtxECmd and Velociraptor write seven fraction digits; 3.10 refuses them."""
+    from artifact_engine.handlers._procnet import _utc
+
+    assert _utc("2024-01-02T05:04:05.1234567+02:00") == "2024-01-02 03:04:05"

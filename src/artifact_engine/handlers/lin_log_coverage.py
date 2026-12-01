@@ -77,6 +77,26 @@ def _utc_day(minute: str, offset: str) -> date | None:
         return None
 
 
+@lru_cache(maxsize=1 << 16)
+def _utc_minute(minute: str, offset: str) -> str:
+    """`YYYY-MM-DD HH:MM` at `offset` as the UTC minute, cached as `_utc_day` is."""
+    try:
+        return datetime.strptime(f"{minute} {offset}", "%Y-%m-%d %H:%M %z") \
+            .astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return ""
+
+
+def _utc_second(stamp: str) -> str:
+    """A time value as `YYYY-MM-DD HH:MM:SS` UTC (AE-125): as written, or through
+    the offset it carries; empty if it is not one."""
+    stamp = stamp.strip()
+    if len(stamp) > 19 and stamp[19:20] == " " and stamp[20:21] in "+-":
+        minute = _utc_minute(stamp[:16], stamp[20:25])
+        return minute + stamp[16:19] if minute else ""
+    return stamp[:19].replace("T", " ") if len(stamp) >= 19 else stamp[:10]
+
+
 def _day(stamp: str) -> date | None:
     """The UTC day of a time value: `YYYY-MM-DD ...` as written, or converted
     first when the value carries its own offset."""
@@ -116,6 +136,7 @@ def _scan(path: Path, label: str, col: str, where: str | None, value: str | None
                     continue
                 scan.count += 1
                 scan.days.add(day)
+                scan.see(_utc_second(row[ti]))
     except (OSError, csv.Error):
         return scan
     return scan

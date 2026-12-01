@@ -24,6 +24,9 @@ Callers give `procs` as {pid: {...}} with any of the keys in _PROC_KEYS and
 
 from __future__ import annotations
 
+import re
+from datetime import datetime, timezone
+
 from artifact_engine.core import netclass
 
 TABLE = "art_process_network.csv"
@@ -52,8 +55,34 @@ def _pid(v) -> str:
         return ""
 
 
+_TIME = re.compile(r"^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(?:\.\d+)?\s*(Z|UTC|[+-]\d\d:?\d\d)?$")
+
+
 def _cell(v) -> str:
     return "" if v is None else v
+
+
+def _utc(v) -> str:
+    """A `_utc` value in the one shape every `_utc` column has, `YYYY-MM-DD HH:MM:SS`
+    (AE-125): the sources write RFC 3339 (`...T...Z`, Velociraptor), Volatility's
+    `... .ffffff UTC` or that shape already. An offset is applied; a value that is
+    not a time is kept as written."""
+    s = str(v or "").strip()
+    m = _TIME.match(s)
+    if not m:
+        return s
+    day, clock, off = m.groups()
+    if off in (None, "Z", "UTC"):
+        return f"{day} {clock}"
+    try:   # any fraction left out: 3.10's fromisoformat takes no 7-digit one
+        d = datetime.fromisoformat(f"{day}T{clock}{off[:3]}:{off[-2:]}")
+    except ValueError:
+        return s
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _time(key: str, v) -> str:
+    return _utc(v) if key.endswith("_utc") else _cell(v)
 
 
 def rows(procs: dict, conns: list[dict], source: str, nc=netclass.EMPTY,
@@ -66,9 +95,9 @@ def rows(procs: dict, conns: list[dict], source: str, nc=netclass.EMPTY,
     def row(pid: str, p: dict, c: dict, scope: str, geo_cols: tuple) -> list:
         ppid = _pid(p.get("ppid"))
         parent = by_pid.get(ppid) or {}
-        return [pid, *(_cell(p.get(k, "")) for k in _PROC_KEYS), ppid,
+        return [pid, *(_time(k, p.get(k, "")) for k in _PROC_KEYS), ppid,
                 parent.get("process", "") or "", parent.get("command_line", "") or "",
-                *(_cell(c.get(k, "")) for k in _CONN_KEYS), scope, *geo_cols, source]
+                *(_time(k, c.get(k, "")) for k in _CONN_KEYS), scope, *geo_cols, source]
 
     holding: set[str] = set()
     for c in conns:

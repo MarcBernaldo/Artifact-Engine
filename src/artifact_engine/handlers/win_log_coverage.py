@@ -90,6 +90,15 @@ class _Scan:
         self.days: set[date] = set()
         self.count = 0
         self.events: dict[str, list] = {}      # event id -> [count, first, last]
+        # the earliest and latest event, `YYYY-MM-DD HH:MM:SS` UTC: the same shape
+        # as an event row's, where the days alone were written before (AE-125)
+        self.first_ts = ""
+        self.last_ts = ""
+
+    def see(self, ts: str) -> None:
+        if not self.first_ts or ts < self.first_ts:
+            self.first_ts = ts
+        self.last_ts = max(self.last_ts, ts)
 
     @property
     def first(self) -> date | None:
@@ -98,6 +107,11 @@ class _Scan:
     @property
     def last(self) -> date | None:
         return max(self.days) if self.days else None
+
+
+def _second(stamp: str) -> str:
+    """EvtxECmd's `TimeCreated` (UTC, to the 100 ns) to the second, `T` or not."""
+    return stamp[:19].replace("T", " ")
 
 
 def _scan(path: Path, want: dict[str, str]) -> _Scan:
@@ -130,6 +144,8 @@ def _scan(path: Path, want: dict[str, str]) -> _Scan:
                     continue
                 scan.count += 1
                 scan.days.add(day)
+                stamp = _second(stamp)
+                scan.see(stamp)
                 if ch_i is not None and len(row) > ch_i and row[ch_i].strip():
                     scan.channel = row[ch_i].strip()
                 if not want or eid_i is None or len(row) <= eid_i:
@@ -188,7 +204,7 @@ def _row(scan: _Scan, kind: str, verdict: str, suspicious: str = "",
          gap: int = 0, g0: date | None = None, g1: date | None = None) -> list:
     first, last = scan.first, scan.last
     span = (last - first).days + 1 if first and last else ""
-    return [scan.channel, kind, first or "", last or "", span, len(scan.days),
+    return [scan.channel, kind, scan.first_ts, scan.last_ts, span, len(scan.days),
             scan.count, gap or "", g0 or "", g1 or "", verdict, suspicious]
 
 

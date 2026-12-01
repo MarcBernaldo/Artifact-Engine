@@ -104,7 +104,7 @@ def test_a_short_channel_is_reported_but_not_flagged(tmp_path):
     sec = _by_kind(_run(tmp_path, build), "full dump")["Security"]
     assert sec["suspicious"] == ""
     assert "starts 20d after" in sec["verdict"]
-    assert sec["first_event_utc"] == "2026-05-21" and sec["span_days"] == "10"
+    assert sec["first_event_utc"] == "2026-05-21 09:00:00" and sec["span_days"] == "10"
 
 
 def test_a_one_day_hole_is_a_quiet_saturday(tmp_path):
@@ -217,8 +217,8 @@ def test_the_report_prints_coverage_above_the_findings(tmp_path):
     from artifact_engine.core.report import build
 
     db = _db(tmp_path / "HOST-01.db", "art_log_coverage", [
-        {"channel": "Security", "kind": "full dump", "first_event_utc": "2026-05-21",
-         "last_event_utc": "2026-05-30", "span_days": "10", "days_with_events": "10",
+        {"channel": "Security", "kind": "full dump", "first_event_utc": "2026-05-21 09:00:00",
+         "last_event_utc": "2026-05-30 17:45:10", "span_days": "10", "days_with_events": "10",
          "event_count": "900", "max_gap_days": "", "gap_start_utc": "",
          "gap_end_utc": "", "verdict": "starts 20d after the host's earliest event",
          "suspicious": ""},
@@ -228,7 +228,7 @@ def test_the_report_prints_coverage_above_the_findings(tmp_path):
     build(m, [], out_dir=tmp_path, db_path=db)
     text = (tmp_path / "report.txt").read_text(encoding="utf-8")
     assert "Log coverage" in text
-    assert "2026-05-21 .. 2026-05-30" in text
+    assert "2026-05-21 .. 2026-05-30" in text      # the window in days (AE-125)
     assert text.index("Log coverage") < text.index("Findings")
 
 
