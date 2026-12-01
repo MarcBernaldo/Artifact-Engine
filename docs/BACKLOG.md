@@ -18,7 +18,7 @@ Format: `### AE-NNN · state · title`, then dated notes (`- YYYY-MM-DD: ...`).
 
 ### Correctness
 
-### AE-125 · pendiente · One name and one type per concept in the engine tables
+### AE-125 · hecha · One name and one type per concept in the engine tables
 - 2026-11-22: column census of the 72 engine tables in the 46 local `.db` (names
   and types only): no retired name, every name snake_case. Left to unify:
   - `flag` (art_shell_history, art_consolehost, art_app_history, art_fortigate) is a
@@ -45,6 +45,14 @@ Format: `### AE-NNN · state · title`, then dated notes (`- YYYY-MM-DD: ...`).
   with datetimes. One ISO shape per `_utc` column.
 - Cost: the renames re-parse their parsers; the types are consolidation (one rebuild
   with AE-123).
+- 2026-12-01: done in v0.7.216: `flag` -> `suspicious`+`reason`, `hits` -> `count`,
+  the Sigma `{first,last}_seen_utc` (alert_log_sigma all UTC), install_date as a
+  date, one shape per `_utc` column in coverage and the process tables. Kept on
+  purpose: art_log_syslog's `program` (the syslog tag) and `process` (the journal's
+  comm) are two different things. Left: declaring every column's type from the
+  §5 vocabulary -- since AE-123 a column is INTEGER or REAL only when every value
+  is one, so a host where a column is empty gets TEXT; SQLite compares across
+  them, so it is a schema nicety, not a wrong answer.
 
 ### AE-006 · hecha · Alert tables the report's Findings leave out
 - 2026-11-11: found while building `v_alerts` (AE-045). `findings.py` reads a

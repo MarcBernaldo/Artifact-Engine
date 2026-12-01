@@ -5,6 +5,30 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.216 — 2026-12-01
+
+One name and one shape per concept in the engine tables (AE-125). **Columns
+renamed: queries that use the old names need the new ones.**
+
+- **Rows that were flagged and never reported.** `art_shell_history`,
+  `art_consolehost`, `art_app_history` and `art_fortigate` marked rows in a
+  `flag` column that `report.txt`'s Findings, `findings.csv` and `v_alerts` never
+  read. They now write `suspicious` (`yes` or empty) and the label in `reason`,
+  like every other parser, so those rows reach the report. A FortiGate SSL-VPN
+  session keeps its label but is not a finding (one per session).
+- `hits` is `count` in `alert_web`, `alert_hayabusa`, `alert_remote_access_domains`
+  and `alert_mem_yara`, as in the Sigma, exfiltration and lateral tables.
+- `alert_win_sigma` and `alert_log_sigma`: `first_seen`/`last_seen` are
+  `first_seen_utc`/`last_seen_utc`. In `alert_log_sigma` they were each source's
+  time as written (an auditd epoch, a syslog line's yearless local time, `ps`'s
+  local start) compared as text; every time is UTC now (through the host's zone,
+  empty without one) and first/last are the earliest and latest match.
+- One shape for times: `art_log_coverage`'s first and last event, and every
+  `_utc` column of the process-network tables, are `YYYY-MM-DD HH:MM:SS` UTC
+  (they mixed days, `...T...Z` and `... UTC`); UAC's `start_local` and
+  `art_reg_installed.install_date` are sortable dates too.
+- The parsers concerned re-run once on upgrade.
+
 ## v0.7.215 — 2026-12-01
 
 - Consolidation is faster (AE-129):
