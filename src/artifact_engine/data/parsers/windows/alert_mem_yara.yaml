@@ -1,6 +1,6 @@
 id: alert_mem_yara
 name: "Memory: YARA over process memory"
-description: "The bundled YARA rules (the disk scan's set, signature-base and YARA-Forge included) matched against every process's virtual memory, where code that never touched disk is visible. A match inside a security product's own process is marked. Fields: pid, process, rule, hits, samples, description, score, author, reference, in_security_product."
+description: "The bundled YARA rules (the disk scan's set, signature-base and YARA-Forge included) matched against every process's virtual memory, where code that never touched disk is visible. A match inside a security product's own process is marked. Fields: pid, process, rule, count, samples, description, score, author, reference, in_security_product."
 source: "Memory image"
 kind: alert
 os: windows

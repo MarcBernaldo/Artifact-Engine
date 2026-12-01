@@ -43,7 +43,7 @@ from artifact_engine.handlers._indicators import combined, load_indicators, matc
 from artifact_engine.handlers._lincommon import write_csv
 from artifact_engine.handlers._webcommon import Geo, decode, iter_records
 
-_HEADER = ["level", "rule", "mitre", "hits", "first_seen", "last_seen", "source_ip",
+_HEADER = ["level", "rule", "mitre", "count", "first_seen", "last_seen", "source_ip",
            "country", "origin", "asn", "method", "status", "sample_uri", "ua",
            "rule_id", "source"]
 

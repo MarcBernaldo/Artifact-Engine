@@ -236,7 +236,7 @@ def test_the_protected_process_shape_of_hollowing_is_only_medium(tmp_path):
     assert sev == {"600": "medium", "510": "high"}
 
 
-_YARA = ["pid", "process", "rule", "hits", "samples", "description", "score",
+_YARA = ["pid", "process", "rule", "count", "samples", "description", "score",
          "reference", "in_security_product"]
 
 
@@ -252,6 +252,8 @@ def test_yara_in_memory_is_ranked_by_where_and_how_sure(tmp_path):
     assert sev == {("600", "Beacon_Strong"): "high", ("600", "Generic_Loose"): "medium",
                    ("700", "No_Score"): "medium", ("510", "Beacon_Strong"): "low"}
     assert next(p for p in procs if p["pid"] == "600")["suspicious"] == "yes"
+    # how many strings matched, read from alert_mem_yara's `count` (AE-125: `hits`)
+    assert any(a["detail"].startswith("Beacon_Strong: 3 string(s)") for a in alerts)
 
 
 def test_the_alerts_are_ranked_most_severe_first(tmp_path):

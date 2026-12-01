@@ -73,7 +73,7 @@ _LOUD = {"high", "critical", "crit"}
 # `first_seen`/`last_seen` carry NO `_utc` suffix on purpose: hayabusa writes its
 # own offset into the value (`2026-05-19 11:22:33.000 +00:00`), and this handler
 # passes the string through rather than reparsing it. ARCHITECTURE.md §5.
-_COLUMNS = ["level", "rule", "source_ip", "scope", "hits", "first_seen",
+_COLUMNS = ["level", "rule", "source_ip", "scope", "count", "first_seen",
             "last_seen", "host", "channel", "event_ids", "triage",
             "suspicious"]
 

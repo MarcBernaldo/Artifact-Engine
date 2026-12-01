@@ -77,7 +77,7 @@ def test_four_hundred_events_from_one_source_are_one_row(tmp_path):
              when=f"2026-05-19 11:{i % 60:02d}:00.000 +00:00") for i in range(400)
     ])
     assert len(rows) == 1
-    assert rows[0]["hits"] == "400" and rows[0]["source_ip"] == "1.2.3.4"
+    assert rows[0]["count"] == "400" and rows[0]["source_ip"] == "1.2.3.4"
 
 
 def test_a_declared_internal_source_downgrades_the_rule_that_fires_on_publicness(tmp_path):
@@ -189,11 +189,11 @@ def test_the_detections_naming_no_source_are_one_row_per_rule(tmp_path):
     rows = _run(tmp_path, [_det(_RDP_PUBLIC, src="4.5.6.7")]
                 + [_det("Suspicious Process", src="") for _ in range(7)]
                 + [_det("Suspicious Process", level="medium", src="")])
-    got = sorted((r["level"], r["rule"], r["source_ip"], r["scope"], r["hits"]) for r in rows)
+    got = sorted((r["level"], r["rule"], r["source_ip"], r["scope"], r["count"]) for r in rows)
     assert got == [("high", _RDP_PUBLIC, "4.5.6.7", "public", "1"),
                    ("high", "Suspicious Process", "", "", "7"),
                    ("medium", "Suspicious Process", "", "", "1")]
-    assert sum(int(r["hits"]) for r in rows) == 9          # every detection, once
+    assert sum(int(r["count"]) for r in rows) == 9          # every detection, once
 
 
 def test_every_source_is_a_row_however_many(tmp_path):
@@ -201,7 +201,7 @@ def test_every_source_is_a_row_however_many(tmp_path):
     left out here would be on neither."""
     rows = _run(tmp_path, [_det(_RDP_PUBLIC, src=f"4.5.{i // 250}.{i % 250 + 1}")
                            for i in range(6000)])
-    assert len(rows) == 6000 and {r["hits"] for r in rows} == {"1"}
+    assert len(rows) == 6000 and {r["count"] for r in rows} == {"1"}
 
 
 def test_hayabusa_own_csv_is_not_rewritten(tmp_path):

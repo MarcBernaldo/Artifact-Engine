@@ -2826,7 +2826,7 @@ def test_handler_web_sigma_user_indicators_path_when_served_ua_at_any_status(tmp
     assert run_parser(p, ctx).status == "ok"
     import csv
     with open(tmp_path / "CSVs" / "alert_web.csv", encoding="utf-8", newline="") as fh:
-        rows = sorted((r["rule"], r["level"], r["source_ip"], r["status"], r["hits"],
+        rows = sorted((r["rule"], r["level"], r["source_ip"], r["status"], r["count"],
                        r["first_seen"], r["last_seen"])
                       for r in csv.DictReader(fh) if r["rule"].startswith("web_suspicious"))
     assert rows == [
@@ -2933,7 +2933,7 @@ def test_handler_web_sigma_detects_attacks_aggregates_and_geo(tmp_path):
     assert run_parser(p, ctx).status == "ok"
     out = (tmp_path / "CSVs" / "alert_web.csv").read_text(encoding="utf-8")
     header = out.splitlines()[0]
-    assert header.startswith("level,rule,mitre,hits,first_seen,last_seen,source_ip,country,origin,asn")
+    assert header.startswith("level,rule,mitre,count,first_seen,last_seen,source_ip,country,origin,asn")
     # every webserver attack class detected
     assert "SQL Injection Strings In URI" in out
     assert "Path Traversal Exploitation Attempts" in out
@@ -2943,7 +2943,7 @@ def test_handler_web_sigma_detects_attacks_aggregates_and_geo(tmp_path):
     import io as _io
     recs = list(_csv.DictReader(_io.StringIO(out)))
     sqli = [r for r in recs if r["rule"] == "SQL Injection Strings In URI"]
-    assert len(sqli) == 1 and sqli[0]["hits"] == "2"
+    assert len(sqli) == 1 and sqli[0]["count"] == "2"
     # offline IP origin enrichment present (no mmdb -> country '?'/'LAN')
     assert ",91.92.10.10,?,unknown," in out
     assert ",10.0.0.5,LAN,private," in out

@@ -487,6 +487,8 @@ ECS has none, the name the external tools share:
 | the file a row is about | `path` (`parent_path`, `path_deleted`) | `file.path` / `process.executable` | `exe`, `image`, `executable_path`, `app_path`, `image_path`, `target_path`, `dest`, yara's `file` |
 | the file the row was read from | `source_file` | `log.file.path` | `file` |
 | how bad | `level` (and `list_level`) | `event.severity` | `severity`, `list_severity` |
+| flagged by the parser, and why | `suspicious` (`yes` or empty) and `reason` | -- | `flag` (AE-125) |
+| how many times an aggregated row happened | `count` | `event.count`-like | `hits` (AE-125) |
 
 `level` in `art_web_errors` and `art_fortigate` is the log's own level (ECS `log.level`:
 `error`, `notice`, `warning`), not a rating; the Findings section tells the two apart
@@ -2147,7 +2149,7 @@ rule SQL binds directly — no field-mapping pipeline; `keywords` map onto
 payloads). Absent UA/referer (`-`) → NULL (so `IS NULL` filters like ReGeorg
 work), status stored as INTEGER (so `sc-status=404` compares). Rows stream in
 100 k batches (bounded memory on multi-GB logs); matches aggregate to ONE row per
-(rule, client IP) — hits, first/last seen, sample URI, offline IP origin —
+(rule, client IP) — count, first/last seen, sample URI, offline IP origin —
 because the triage unit is "rule X fired N times from source Y", not every
 scanner request (every request is in art_web_access). Since v0.7.109 a request
 enters the table only if some rule could match it: `core/sigma_prefilter.py`

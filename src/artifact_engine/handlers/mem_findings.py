@@ -553,7 +553,7 @@ def _yara_rules(t, procs, al: _Alerts, security: tuple[str, ...] = ()) -> None:
             sev = _HIGH
         else:
             sev = _MED
-        detail = (f"{r.get('rule', '')}: {r.get('hits', '')} string(s)"
+        detail = (f"{r.get('rule', '')}: {r.get('count') or r.get('hits') or ''} string(s)"
                   + (f", score {score}" if score is not None else "")
                   + (f" -- {r.get('description', '')}" if r.get("description") else "")
                   + why)

@@ -65,7 +65,7 @@ def load_security(assets: Path) -> tuple[str, ...]:
 
 # `author` because the Detection Rule License asks a message based on a match to
 # keep the rule's author (see lin_yara.HEADER).
-_HEADER = ["pid", "process", "rule", "hits", "samples", "description", "score",
+_HEADER = ["pid", "process", "rule", "count", "samples", "description", "score",
            "author", "reference", "in_security_product"]
 
 

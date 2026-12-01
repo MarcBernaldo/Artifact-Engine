@@ -564,7 +564,7 @@ def test_yara_strings_fold_to_one_row_per_process_and_rule(tmp_path, monkeypatch
     assert seen["extra"][1].startswith("file:")
     with open(out / "alert_mem_yara.csv", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
-    assert [(r["pid"], r["rule"], r["hits"], r["score"], r["in_security_product"])
+    assert [(r["pid"], r["rule"], r["count"], r["score"], r["in_security_product"])
             for r in rows] == [("600", "Beacon_X", "4", "80", ""),
                                ("510", "Beacon_X", "1", "80", "yes")]
     assert rows[0]["description"] == "a beacon"
