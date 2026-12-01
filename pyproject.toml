@@ -67,7 +67,7 @@ dev = ["pytest>=7,<10", "ruff>=0.16,<0.18", "openpyxl>=3.1,<4", "py7zr>=0.20,<2"
 memory = ["volatility3>=2.28,<3"]
 # `aeng mcp` (v0.7.167): the official MCP Python SDK. Optional because it pulls a
 # web stack (starlette, uvicorn) that can clash with other tools installed in the
-# same interpreter -- install it in its own venv (README, "MCP server").
+# same interpreter -- install it in its own venv (docs/GUIDE.md, "Use it from an AI assistant").
 mcp = ["mcp>=1.30,<2"]
 
 [project.urls]

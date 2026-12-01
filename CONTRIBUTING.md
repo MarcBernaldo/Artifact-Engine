@@ -90,7 +90,7 @@ python -m ruff check src/ tests/
 - **Parser manifests regenerate the map.** After adding or editing a file in
   `src/artifact_engine/data/parsers/`, run `python -m artifact_engine.core.atlas`
   and commit the new `docs/atlas.html`; a test fails until you do. Adding a
-  parser is described in [How to add a parsing tool](README.md#how-to-add-a-parsing-tool).
+  parser is described in [Add a parser](docs/GUIDE.md#11-add-a-parser).
 - **One logical change per commit**, staged by explicit path: generated files and
   case outputs must not slip in.
 - **Do not change the version.** Releases are cut by the maintainer.
