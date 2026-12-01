@@ -5341,7 +5341,7 @@ def test_a_failed_consolidation_reaches_the_verdict(tmp_path, monkeypatch):
 
     monkeypatch.setattr(consolidate, "count_unit_inputs", lambda u: 1)
     monkeypatch.setattr(consolidate, "consolidate_unit",
-                        lambda i, u, q, db, xlsx, force, indexes: (i, "PermissionError: locked", {}))
+                        lambda i, u, q, db, xlsx, force, indexes, workers=1: (i, "PermissionError: locked", {}))
     monkeypatch.setattr(cli.report, "build", lambda *a, **k: None)
 
     cfg = Config()
@@ -5368,7 +5368,7 @@ def test_lines_that_never_reached_the_db_reach_the_verdict(tmp_path, monkeypatch
     results = [(m, [ParserRun("p", "C", "ok", 1.0, "")])]
     monkeypatch.setattr(consolidate, "count_unit_inputs", lambda u: 1)
     monkeypatch.setattr(consolidate, "consolidate_unit",
-                        lambda i, u, q, db, xlsx, force, indexes:
+                        lambda i, u, q, db, xlsx, force, indexes, workers=1:
                         (i, None, {"dropped": {"art_a": 3}, "not_built": []}))
     monkeypatch.setattr(cli.report, "build", lambda *a, **k: None)
     cfg = Config()
@@ -5377,6 +5377,31 @@ def test_lines_that_never_reached_the_db_reach_the_verdict(tmp_path, monkeypatch
     assert [b["unit"] for b in broken] == ["HOST-01"]
     assert "art_a: 3 line(s)" in broken[0]["detail"]
     assert _summary(tmp_path, results=results, broken=broken)["status"] == "incomplete"
+
+
+def test_one_unit_loads_its_tables_on_every_worker(tmp_path, monkeypatch):
+    """AE-129: the workers the units leave go to each unit's tables -- one host,
+    all of them; parse_processes: false, one."""
+    from artifact_engine import cli
+    from artifact_engine.config import Config
+    from artifact_engine.core import consolidate
+    from artifact_engine.core.detector import Machine, Volume
+    from artifact_engine.core.runner import ParserRun
+
+    m = Machine("HOST-01", "windows", "kape", "windows_kape", tmp_path / "HOST-01",
+                "src", [Volume("C", tmp_path / "HOST-01", True)])
+    (tmp_path / "HOST-01").mkdir()
+    results = [(m, [ParserRun("p", "C", "ok", 1.0, "")])]
+    seen = []
+    monkeypatch.setattr(consolidate, "count_unit_inputs", lambda u: 1)
+    monkeypatch.setattr(consolidate, "consolidate_unit",
+                        lambda i, u, q, db, xlsx, force, indexes, workers=1:
+                        (seen.append(workers), (i, None, {"not_built": []}))[1])
+    monkeypatch.setattr(cli.report, "build", lambda *a, **k: None)
+    for processes, expected in ((True, 6), (False, 1)):
+        cfg = Config(max_workers=6, parse_processes=processes)
+        cli._consolidate_all(results, cfg, tmp_path)
+        assert seen.pop() == expected
 
 
 def _machine_with_one_csv(tmp_path, name="HOST-01"):

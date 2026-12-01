@@ -410,6 +410,8 @@ browser; the `.xlsx` is hardly used.
   the tables whose input changed (re-runs after one parser changed), and
   loading a unit's tables in parallel (estimated 489 s -> ~300 s on that
   unit; less where units already run side by side). Asked of the user.
+- 2026-11-30: user: booleans stay as written (True/False); do both (b) and the
+  parallel load.
 
 ### AE-111 · hecha · The scheduler hashes the rule sets once per task, in the parent
 - 2026-11-12 measured (30 synthetic machines with nothing to parse, the real
@@ -582,6 +584,8 @@ browser; the `.xlsx` is hardly used.
   - A reference page: configuration keys, outputs, exit codes.
   - `aeng run --help` with examples; `atlas.html` readable from GitHub (Pages).
   - Ask the user whether the guide is wanted in Spanish.
+- 2026-11-30: user: in English; understandable, only what is needed to use the
+  tool; drop text that adds nothing (e.g. statements that no real data is used).
 
 ### AE-057 · pendiente · ARCHITECTURE.md says how it works today
 - 2026-11-11: 23,000 words, 138 version mentions, one table cell of 5,373

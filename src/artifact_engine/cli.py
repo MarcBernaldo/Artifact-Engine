@@ -274,7 +274,9 @@ def _consolidate_all(results, cfg: Config, root: Path,
     overlaps on threads), so with more than one unit it runs in a PROCESS pool
     for real parallelism -- each unit is independent (its own .db/.xlsx). Workers
     push progress through a manager queue that a drain thread applies to the bars;
-    a single unit (or parse_processes=false) stays in-process on threads."""
+    a single unit runs on a thread, though with parse_processes on its tables
+    still load in worker processes when it has more than one; parse_processes=false keeps everything
+    in-process."""
     if not results:
         return []
     units = consolidate.plan_units(results, merge_vss=cfg.merge_vss)
@@ -292,6 +294,10 @@ def _consolidate_all(results, cfg: Config, root: Path,
 
     workers = max(1, min(cfg.max_workers, len(units)))
     use_proc = cfg.parse_processes and workers > 1
+    # Inside a unit its tables load side by side too (AE-129), on what the units
+    # leave: one host gets every worker, sixteen hosts on sixteen workers one
+    # each. `parse_processes: false` keeps it to one (it asks for low memory).
+    table_workers = max(1, cfg.max_workers // workers) if cfg.parse_processes else 1
     manager = multiprocessing.Manager() if use_proc else None
     q = manager.Queue() if manager else queue.Queue()
 
@@ -320,7 +326,7 @@ def _consolidate_all(results, cfg: Config, root: Path,
     broken: list[dict] = []     # the same, for the run summary and the exit code
     try:
         futs = {ex.submit(consolidate.consolidate_unit, i, u, q, cfg.emit_db, cfg.emit_xlsx, force,
-                          cfg.db_indexes): i
+                          cfg.db_indexes, table_workers): i
                 for i, (u, _runs) in enumerate(units)}
         for fut in as_completed(futs):
             try:

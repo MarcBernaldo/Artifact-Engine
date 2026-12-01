@@ -515,3 +515,47 @@ def test_force_ignores_the_marker(tmp_path):
     consolidate.build_unit(u, emit_db=True, emit_xlsx=False)
     assert not consolidate.build_unit(u, emit_db=True, emit_xlsx=False,
                                       force=True).get("cached")
+
+
+def _dump_db(db: Path) -> dict:
+    """Every table: its declared columns and its rows, in order."""
+    conn = sqlite3.connect(db)
+    try:
+        names = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        return {n: (conn.execute(f'PRAGMA table_info("{n}")').fetchall(),
+                    conn.execute(f'SELECT * FROM "{n}" ORDER BY rowid').fetchall())
+                for n in names}
+    finally:
+        conn.close()
+
+
+def test_a_merged_unit_loaded_in_parallel_is_the_one_loaded_in_turn(tmp_path, monkeypatch):
+    """AE-129: the groups folded side by side by workers, each in a database of
+    its own, then copied in order: the same tables, rows, counts and verdict."""
+    vols = {"C": {"EventLogs/evtx_Security.csv": "a,b\n1,x\n2,y\n",
+                  "Registry/art_reg_run.csv": "k,v\n1,a\n",
+                  "Registry/art_empty.csv": "k,v\n",          # one volume, no rows
+                  "Other/evtx_Security.csv": "q\n7\n"},
+            "VSS1": {"EventLogs/evtx_Security.csv": "a,b\n1,x\n3,z,extra\n4,w\n"},
+            "VSS2": {"Registry/art_reg_run.csv": "k,v\n1,a\n2,b\n"}}
+    pools = []
+    real = consolidate._parts
+    monkeypatch.setattr(consolidate, "_parts",
+                        lambda *a: (pools.append(a[3]), real(*a))[1])
+    out = {}
+    for workers in (1, 3):
+        machines = _host(tmp_path / f"w{workers}", vols)
+        (machines[0].path / "CSVs" / "bad.csv").mkdir()     # cannot be opened
+        unit = _unit(machines)
+        stats = consolidate.build_unit(unit, emit_xlsx=False, workers=workers)
+        out[workers] = (_dump_db(unit.output(".db")),
+                        {k: stats[k] for k in ("rows", "unique", "total_rows", "merged_rows",
+                                               "tables", "dropped")},
+                        [x.split(" (")[0] for x in stats["not_built"]])
+        assert not (machines[0].path / "CSVs" / ".aeng-parts").exists()
+    assert pools == [3], "the second build did not load in parallel"
+    assert out[3] == out[1]
+    assert "art_empty" in out[1][0]
+    assert out[1][1]["dropped"] == {"evtx_Security": 1}
+    assert out[1][2] == ["bad.csv: unreadable, not in the .db"]

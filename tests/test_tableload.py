@@ -252,3 +252,136 @@ def test_the_report_names_the_tables_lines_are_missing_from():
     lines = report._dropped_block({"art_a": 2, "art_b": 1})
     assert "NOT IN THE .db: 3 line(s)" in lines[1]
     assert lines[2:] == ["  art_a: 2", "  art_b: 1"]
+
+
+def test_tables_loaded_in_parallel_are_the_ones_loaded_in_turn(tmp_path, monkeypatch):
+    """AE-129: each CSV loaded by a worker into a database of its own and copied
+    in order: the same tables (two files of one name included), declared types,
+    rows, dropped lines and unreadable files as a build that loads them in turn."""
+    from artifact_engine.core.detector import Machine
+
+    def host(root: Path) -> Machine:
+        h = root / "HOST-01"
+        (h / "CSVs" / "EventLogs").mkdir(parents=True)
+        (h / "CSVs" / "Other").mkdir(parents=True)
+        (h / "CSVs" / "EventLogs" / "art_x.csv").write_text("a,b\n1,True\n2,0001\n",
+                                                            encoding="utf-8")
+        (h / "CSVs" / "Other" / "art_x.csv").write_text("c\n0.5\n", encoding="utf-8")
+        (h / "CSVs" / "art_long.csv").write_text("a\n1\n2,3\n", encoding="utf-8")
+        (h / "CSVs" / "bad.csv").mkdir()                 # a CSV that cannot be opened
+        (h / "JSONs").mkdir()
+        (h / "JSONs" / "services.json").write_text('[{"name": "svc", "pid": 4}]',
+                                                   encoding="utf-8")
+        return Machine(name="HOST-01", os="windows", collector="kape",
+                       profile_id="windows_kape", path=h)
+
+    def dump(db: Path):
+        conn = sqlite3.connect(db)
+        try:
+            names = [r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+            return {n: (conn.execute(f'PRAGMA table_info("{n}")').fetchall(),
+                        conn.execute(f'SELECT * FROM "{n}" ORDER BY rowid').fetchall())
+                    for n in names}
+        finally:
+            conn.close()
+
+    pools = []
+    real = C._parts
+    monkeypatch.setattr(C, "_parts", lambda *a: (pools.append(a[3]), real(*a))[1])
+    got = {}
+    for workers in (1, 3):
+        m = host(tmp_path / f"w{workers}")
+        dropped: dict[str, int] = {}
+        not_built = C.build(m, emit_xlsx=False, dropped=dropped, workers=workers)
+        got[workers] = (dump(m.path / "HOST-01.db"), dropped,
+                        [x.split(" (")[0] for x in not_built])
+        assert not (m.path / "CSVs" / ".aeng-parts").exists()
+    assert pools == [3], "the second build did not load in parallel"
+    assert got[3] == got[1]
+    assert set(got[1][0]) >= {"art_x", "art_x_1", "art_long", "art_lr_services"}
+    assert got[1][1] == {"art_long": 1} and got[1][2] == ["bad.csv: unreadable, not in the .db"]
+
+
+def test_a_table_that_fails_its_copy_costs_that_table_only(tmp_path, monkeypatch):
+    """AE-129: a worker's table that cannot be copied into the unit's .db is said
+    and left out, as a failed serial load is; the other tables are built, and no
+    worker's part outlives the build."""
+    from artifact_engine.core.detector import Machine
+
+    h = tmp_path / "HOST-01"
+    (h / "CSVs").mkdir(parents=True)
+    for i in range(6):
+        (h / "CSVs" / f"art_{i}.csv").write_text("a\n1\n2\n", encoding="utf-8")
+    m = Machine(name="HOST-01", os="windows", collector="kape", profile_id="windows_kape",
+                path=h)
+    real = C._copy_part
+
+    def copy(conn, db, name):
+        if name == "art_2":
+            real(conn, db, name)            # the table made, then the failure
+            raise sqlite3.OperationalError("disk I/O error")
+        real(conn, db, name)
+
+    monkeypatch.setattr(C, "_copy_part", copy)
+    not_built = C.build(m, emit_xlsx=False, workers=2)
+    assert [x.split(" (")[0] for x in not_built] == ["art_2.csv: not in the .db"]
+    conn = sqlite3.connect(h / "HOST-01.db")
+    try:
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    finally:
+        conn.close()
+    assert {f"art_{i}" for i in range(6)} - names == {"art_2"}
+    assert not (h / "CSVs" / ".aeng-parts").exists()
+
+
+def test_a_build_that_stops_leaves_no_parts_behind(tmp_path, monkeypatch):
+    """AE-129: when the build stops early, the pool's pending tables are cancelled
+    and those already running finish before the parts folder is removed: no copy
+    of an input is left in the case."""
+    from artifact_engine.core.detector import Machine
+
+    h = tmp_path / "HOST-01"
+    (h / "CSVs").mkdir(parents=True)
+    body = "a,b\n" + "".join(f"{i},x{i}\n" for i in range(20000))
+    for i in range(8):
+        (h / "CSVs" / f"art_{i}.csv").write_text(body, encoding="utf-8")
+    m = Machine(name="HOST-01", os="windows", collector="kape", profile_id="windows_kape",
+                path=h)
+
+    def boom(*a):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(C, "_copy_part", boom)
+    with pytest.raises(KeyboardInterrupt):
+        C.build(m, emit_xlsx=False, workers=2)
+    assert not (h / "CSVs" / ".aeng-parts").exists()
+
+
+def test_a_copy_that_fails_mid_insert_lets_go_of_the_part(tmp_path):
+    """AE-129: a copy that fails inside its transaction is rolled back before the
+    part is detached (SQLite refuses a DETACH mid-transaction), so the part file
+    is removed and the next table can be copied."""
+
+    class Failing(sqlite3.Connection):
+        def execute(self, sql, *a):
+            cur = super().execute(sql, *a)
+            if sql.startswith("INSERT"):
+                raise sqlite3.OperationalError("disk I/O error")
+            return cur
+
+    part = tmp_path / "part0.db"
+    src = sqlite3.connect(part)
+    src.execute("CREATE TABLE t (a INTEGER)")
+    src.executemany("INSERT INTO t VALUES (?)", [(1,), (2,)])
+    src.commit()
+    src.close()
+    conn = sqlite3.connect(tmp_path / "unit.db", factory=Failing)
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="disk I/O"):
+            C._copy_part(conn, part, "art_x")
+        assert not part.exists()
+        assert [r[1] for r in conn.execute("PRAGMA database_list")] == ["main"]
+        assert conn.execute("SELECT COUNT(*) FROM art_x").fetchone()[0] == 0
+    finally:
+        conn.close()

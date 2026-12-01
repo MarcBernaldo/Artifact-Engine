@@ -25,6 +25,7 @@ import csv
 import hashlib
 import json as jsonlib
 import re
+import shutil
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -127,6 +128,132 @@ def _load_csv(conn: sqlite3.Connection, name: str, path: Path,
         except sqlite3.Error:
             pass
         return None
+
+
+@dataclass
+class _Part:
+    """One table built by a worker in a database of its own (`_csv_part`,
+    `_merge_part`), for the parent to copy into the unit's `.db`."""
+
+    db: Path | None
+    shape: tableload.Shape | None = None
+    problems: list[str] = field(default_factory=list)
+    merged: dict | None = None          # a merged group's counts
+
+
+def _part_dir(machine: Machine) -> Path:
+    """Where a build's workers write their tables: inside the machine's `CSVs`
+    folder, which phase 0, the raw sweep and the inputs' walk all leave alone
+    (a part is a `.db`, never a `.csv`). Removed when the build ends."""
+    return machine.path / "CSVs" / ".aeng-parts"
+
+
+def _open_part(db: Path) -> sqlite3.Connection:
+    db.unlink(missing_ok=True)
+    conn = sqlite3.connect(db)
+    conn.executescript(_PRAGMA_MERGE)
+    tableload.attach_stage(conn, db.with_suffix(".stage"))
+    return conn
+
+
+def _close_part(conn: sqlite3.Connection, db: Path) -> None:
+    tableload.detach_stage(conn, db.with_suffix(".stage"))
+    conn.commit()
+    conn.close()
+
+
+def _csv_part(task: tuple[Path, Path]) -> _Part:
+    """Worker: one CSV into table `t` of its own database."""
+    path, db = task
+    problems: list[str] = []
+    try:
+        conn = _open_part(db)
+        try:
+            shape = _load_csv(conn, "t", path, problems=problems)
+        finally:
+            _close_part(conn, db)
+    except Exception as e:  # noqa: BLE001 - said in the verdict, not raised past the pool
+        problems.append(f"{path.name}: not in the .db ({type(e).__name__}: {e})"[:300])
+        shape = None
+    if shape is not None:
+        shape.sample = []                # the parent needs none of it
+    return _Part(db if shape is not None else None, shape, problems)
+
+
+def _merge_part(task) -> _Part:
+    """Worker: one artifact's volumes into table `t` of its own database."""
+    sources, roots, labels, db = task
+    problems: list[str] = []
+    made = False
+    try:
+        conn = _open_part(db)
+        try:
+            counts = _merge_group(conn, "t", sources, roots, labels, problems)
+            # Copied whenever the table exists, rows or not: one volume's
+            # header-only artifact is an empty table in a serial build too.
+            made = conn.execute("SELECT 1 FROM sqlite_master "
+                                "WHERE type='table' AND name='t'").fetchone() is not None
+        finally:
+            _close_part(conn, db)
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"{sources[0][1].name}: not in the .db ({type(e).__name__}: {e})"[:300])
+        counts = {"staged": 0, "per_vol": {}, "unique": {}, "drop": 0}
+        made = False
+    return _Part(db if made else None, None, problems, counts)
+
+
+def _copy_part(conn: sqlite3.Connection, db: Path, name: str) -> None:
+    """A worker's table `t` into the unit's `.db` as `name`, its declared types
+    kept, and the part removed. SQLite's own copy: about an eighth of the load
+    (4.7 s against 38.8 s for a 5.5 M-row USN table)."""
+    conn.commit()
+    conn.execute("ATTACH DATABASE ? AS aeng_part", (str(db),))
+    try:
+        info = conn.execute('PRAGMA aeng_part.table_info("t")').fetchall()
+        tableload.create(conn, name, [r[1] for r in info], [r[2] for r in info])
+        conn.execute(f'INSERT INTO main.{_q(name)} SELECT * FROM aeng_part."t"')
+        conn.commit()
+    except BaseException:
+        conn.rollback()                 # DETACH is refused inside a transaction
+        raise
+    finally:
+        conn.execute("DETACH DATABASE aeng_part")
+        db.unlink(missing_ok=True)
+
+
+def _take_part(conn: sqlite3.Connection, db: Path, name: str, what: str,
+               problems: list[str]) -> bool:
+    """`_copy_part`, a failure costing that table only -- said under its input
+    `what` and the half-made table dropped -- as a serial build's failed load does."""
+    try:
+        _copy_part(conn, db, name)
+        return True
+    except Exception as e:  # noqa: BLE001 - said in the verdict
+        conn.execute(f"DROP TABLE IF EXISTS main.{_q(name)}")
+        conn.commit()
+        problems.append(f"{what}: not in the .db ({type(e).__name__}: {e})"[:300])
+        return False
+
+
+def _parts(fn, tasks: list, names: list[str], workers: int):
+    """`fn` over `tasks` in a process pool, the results in task order -- so the
+    tables are named and written in the order a serial build gives them. A
+    worker that died costs its table, said under its input's `names` entry."""
+    from concurrent.futures import ProcessPoolExecutor
+    ex = ProcessPoolExecutor(max_workers=workers)
+    try:
+        futs = [ex.submit(fn, t) for t in tasks]
+        for what, fut in zip(names, futs):
+            try:
+                yield fut.result()
+            except Exception as e:  # noqa: BLE001 - a dead worker: that table, said
+                yield _Part(None, None,
+                            [f"{what}: not in the .db ({type(e).__name__}: {e})"[:300]])
+    finally:
+        # Closed by the build before it removes the parts folder: a build that
+        # stops early cancels what has not started and waits for what has, so no
+        # worker writes a part after the folder is gone.
+        ex.shutdown(wait=True, cancel_futures=True)
 
 
 def _stage_path(db_path: Path) -> Path:
@@ -282,7 +409,8 @@ def count_inputs(machine: Machine) -> int:
 
 def build(machine: Machine, on_step: Callable[[], None] | None = None,
           emit_db: bool = True, emit_xlsx: bool = True,
-          db_indexes: bool = True, dropped: dict[str, int] | None = None) -> list[str]:
+          db_indexes: bool = True, dropped: dict[str, int] | None = None,
+          workers: int = 1) -> list[str]:
     """Build the machine's .db and/or .xlsx from every CSV and JSON (no size filtering).
 
     Named from `Machine.out_base`: `<machine>/<name>` for every unit but a memory
@@ -304,6 +432,11 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
     mode and flushes rows as they are written), so no table is ever held whole.
     A line with more fields than its header is not in the table: how many, per
     table, go into `dropped` (AE-123).
+
+    With `workers` > 1 the CSVs are loaded side by side, each by a worker into a
+    database of its own, and copied into the `.db` in order (AE-129): loading is
+    the cost, single-threaded the `csv` parse, and a host's few big tables
+    (MFT, USN, the event logs) are what a run waits for.
 
     Once every table is in the .db it gets its indexes (`db_indexes`) and its views
     (`core/dbnav.py`): what a SQLite browser needs to work in it.
@@ -357,6 +490,7 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
     conn.executescript(_PRAGMA_FAST)
     stage = _stage_path(db_path)
     tableload.attach_stage(conn, stage)
+    part_dir = _part_dir(machine)
     # constant_memory: xlsxwriter flushes each row as it is written, so a big sheet
     # (e.g. MFT) never holds the whole workbook in RAM.
     # The workbook is opened here, before any table is read. If last run's .xlsx is
@@ -386,13 +520,28 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
             if on_step:        # xlsx-pass tick (once per sheet that fits)
                 on_step()
 
+    parts = None
     try:
         # CSVs: handler parsers no longer emit header-only CSVs (a 0-row result
         # writes no file), so an empty table here only comes from a parser that
         # still produces one. The .xlsx mirrors the .db except over-limit sheets.
+        if workers > 1 and len(csv_candidates) > 1:
+            part_dir.mkdir(parents=True, exist_ok=True)
+            parts = _parts(_csv_part, [(f, part_dir / f"part{i}.db")
+                                       for i, f in enumerate(csv_candidates)],
+                           [f.name for f in csv_candidates],
+                           min(workers, len(csv_candidates)))
         for csv_file in csv_candidates:
             name = _unique_name(csv_file, used)
-            shape = _load_csv(conn, name, csv_file, problems=not_built)
+            if parts is None:
+                shape = _load_csv(conn, name, csv_file, problems=not_built)
+            else:
+                part = next(parts)
+                not_built.extend(part.problems)
+                shape = part.shape
+                if part.db is not None and not _take_part(conn, part.db, name,
+                                                          csv_file.name, not_built):
+                    shape = None
             if on_step:        # db-pass tick (once per input, read or not)
                 on_step()
             if shape is None:
@@ -430,6 +579,9 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
                 xlsx_path.unlink(missing_ok=True)   # don't leave an empty .xlsx
         if scratch is not None:
             scratch.unlink(missing_ok=True)
+        if parts is not None:
+            parts.close()
+        shutil.rmtree(part_dir, ignore_errors=True)
 
     if scratch is None and db_written == 0:
         db_path.unlink(missing_ok=True)
@@ -854,7 +1006,15 @@ def _write_single(conn: sqlite3.Connection, name: str, source: tuple[str, Path],
         df[_volumes_col(list(df.columns))] = label
         wrote, df = _to_db(conn, name, df)
         return (len(df) if wrote else 0), 0
-    cols = tableload.columns(path, _detect_sep(path))
+    try:
+        cols = tableload.columns(path, _detect_sep(path))
+    except Exception as e:  # noqa: BLE001 - as _load_csv says it
+        log.warning(f"[!] {path.name}: unreadable, NOT in the .db/.xlsx "
+                    f"({type(e).__name__}: {e})")
+        if problems is not None:
+            problems.append(f"{path.name}: unreadable, not in the .db "
+                            f"({type(e).__name__}: {e})"[:300])
+        return 0, 0
     if cols is None:
         return 0, 0
     shape = _load_csv(conn, name, path, extra={_volumes_col(cols): label},
@@ -862,6 +1022,36 @@ def _write_single(conn: sqlite3.Connection, name: str, source: tuple[str, Path],
     if shape is None:
         return 0, 0
     return shape.rows, shape.skipped
+
+
+def _merge_group(conn: sqlite3.Connection, name: str, sources: list[tuple[str, Path]],
+                 roots: dict[str, Path], labels: list[str],
+                 problems: list[str] | None) -> dict:
+    """One artifact of a merged unit into table `name`: written through when one
+    volume has it, folded when several do, then its `volumes` put in order. Its
+    counts: rows staged, per volume, unique to each volume, lines dropped."""
+    single = len(sources) == 1
+    try:
+        if single:                          # nothing to merge: written through
+            staged, drop = _write_single(conn, name, sources[0], problems)
+            return {"staged": staged, "per_vol": {sources[0][0]: staged},
+                    "unique": {sources[0][0]: staged}, "drop": drop}
+        staged, per_vol, drop = _fold_group(conn, name, sources, roots, problems)
+    except Exception as e:  # noqa: BLE001
+        # No longer the int-past-64-bits retry of the pandas loader: a column is
+        # a number only when every value fits. What is left is a real failure,
+        # and the table is not in the .db -- said.
+        # Named by its input: in a worker the table is only `t`.
+        what = sources[0][1].name
+        log.warning(f"[!] merge: {what}: NOT in the .db ({type(e).__name__}: {e})")
+        if problems is not None:
+            problems.append(f"{what}: not in the .db ({type(e).__name__}: {e})"[:300])
+        return {"staged": 0, "per_vol": {}, "unique": {}, "drop": 0}
+    unique: dict[str, int] = {}
+    if staged:                              # folded: normalise `volumes` and count
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({_q(name)})")]
+        unique = _canonicalise_volumes(conn, name, cols[-1] if cols else "volumes", labels)
+    return {"staged": staged, "per_vol": per_vol, "unique": unique, "drop": drop}
 
 
 def _canonicalise_volumes(conn: sqlite3.Connection, name: str, volcol: str,
@@ -948,7 +1138,8 @@ def _empty_stats(unit: Unit) -> dict:
 
 
 def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
-                  emit_db: bool, emit_xlsx: bool, db_indexes: bool = True) -> dict:
+                  emit_db: bool, emit_xlsx: bool, db_indexes: bool = True,
+                  workers: int = 1) -> dict:
     """Fold a host's volumes into one .db/.xlsx. See `_fold_group` for the dedup."""
     stats = _empty_stats(unit)
     groups, names = _unit_groups(unit)
@@ -1005,26 +1196,32 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
 
     used: set[str] = set()
     db_written = xlsx_written = 0
+    parts = None
     try:
-        for key in sorted(groups):
+        keys = sorted(groups)
+        part_dir = _part_dir(unit.primary)
+        if workers > 1 and len(keys) > 1:
+            part_dir.mkdir(parents=True, exist_ok=True)
+            parts = _parts(_merge_part, [(groups[k], roots, list(unit.labels),
+                                          part_dir / f"part{i}.db")
+                                         for i, k in enumerate(keys)],
+                           [names[k] for k in keys], min(workers, len(keys)))
+        for key in keys:
             sources = groups[key]
             name = _unique(names[key], used)
-            single = len(sources) == 1
-            try:
-                if single:                  # nothing to merge: written through
-                    staged, drop = _write_single(conn, name, sources[0],
-                                                 stats["not_built"])
-                    per_vol = unique = {sources[0][0]: staged}
-                else:
-                    staged, per_vol, drop = _fold_group(conn, name, sources, roots,
-                                                        stats["not_built"])
-                    unique = {}
-            except Exception as e:  # noqa: BLE001
-                # No longer the int-past-64-bits retry of the pandas loader: a
-                # column is a number only when every value fits. What is left is
-                # a real failure, and the table is not in the .db -- said.
-                log.warning(f"[!] merge: {name}: NOT in the .db ({type(e).__name__}: {e})")
-                staged, per_vol, unique, drop = 0, {}, {}, 0
+            if parts is None:
+                counts = _merge_group(conn, name, sources, roots, list(unit.labels),
+                                      stats["not_built"])
+            else:
+                part = next(parts)
+                stats["not_built"].extend(part.problems)
+                counts = part.merged or {"staged": 0, "per_vol": {}, "unique": {}, "drop": 0}
+                if part.db is not None and not _take_part(
+                        conn, part.db, name, sources[0][1].name, stats["not_built"]):
+                    counts = {"staged": 0, "per_vol": {}, "unique": {},
+                              "drop": counts["drop"]}
+            staged, per_vol = counts["staged"], counts["per_vol"]
+            unique, drop = counts["unique"], counts["drop"]
             if drop:
                 stats["dropped"][name] = stats["dropped"].get(name, 0) + drop
             if on_step:
@@ -1037,10 +1234,6 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
                 stats["rows"][label] = stats["rows"].get(label, 0) + n
                 stats["artifacts"][label] = stats["artifacts"].get(label, 0) + 1
             stats["total_rows"] += staged
-            if not single:                  # folded: normalise `volumes` and count
-                cols = [r[1] for r in conn.execute(f"PRAGMA table_info({_q(name)})")]
-                unique = _canonicalise_volumes(conn, name, cols[-1] if cols else "volumes",
-                                               unit.labels)
             for label, n in unique.items():
                 stats["unique"][label] = stats["unique"].get(label, 0) + n
             stats["merged_rows"] += conn.execute(
@@ -1058,6 +1251,9 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
     finally:
         stats["tables"] = db_written
         tableload.detach_stage(conn, stage)
+        if parts is not None:
+            parts.close()
+        shutil.rmtree(_part_dir(unit.primary), ignore_errors=True)
         try:
             conn.commit()
             # Staging is transient but its pages are not: dropping the table only
@@ -1193,7 +1389,7 @@ def _write_marker(unit: Unit, emit_db: bool, emit_xlsx: bool,
 
 def build_unit(unit: Unit, on_step: Callable[[], None] | None = None,
                emit_db: bool = True, emit_xlsx: bool = True,
-               force: bool = False, db_indexes: bool = True) -> dict:
+               force: bool = False, db_indexes: bool = True, workers: int = 1) -> dict:
     """Build the outputs for one unit: a plain machine, or a merged host.
 
     Skipped entirely when every input still hashes to what produced the existing
@@ -1218,9 +1414,9 @@ def build_unit(unit: Unit, on_step: Callable[[], None] | None = None,
         stats = _empty_stats(unit)
         stats["not_built"] = build(unit.primary, on_step=on_step, emit_db=emit_db,
                                    emit_xlsx=emit_xlsx, db_indexes=db_indexes,
-                                   dropped=stats["dropped"])
+                                   dropped=stats["dropped"], workers=workers)
     else:
-        stats = _build_merged(unit, on_step, emit_db, emit_xlsx, db_indexes)
+        stats = _build_merged(unit, on_step, emit_db, emit_xlsx, db_indexes, workers)
     if stats["not_built"]:
         # The marker means "these outputs were built from these inputs", and the
         # next run skips a marked unit. Writing it over an output that was never
@@ -1233,7 +1429,7 @@ def build_unit(unit: Unit, on_step: Callable[[], None] | None = None,
 
 def consolidate_unit(idx: int, unit: Unit, q=None, emit_db: bool = True,
                      emit_xlsx: bool = True, force: bool = False,
-                     db_indexes: bool = True) -> tuple[int, str | None, dict]:
+                     db_indexes: bool = True, workers: int = 1) -> tuple[int, str | None, dict]:
     """Pool worker for one unit (module-level so it is picklable).
 
     Returns `(idx, error_or_None, stats)`: like `consolidate_machine`, failures come
@@ -1243,7 +1439,7 @@ def consolidate_unit(idx: int, unit: Unit, q=None, emit_db: bool = True,
     try:
         stats = build_unit(unit, on_step=(lambda: q.put((idx, True))) if q is not None else None,
                            emit_db=emit_db, emit_xlsx=emit_xlsx, force=force,
-                           db_indexes=db_indexes)
+                           db_indexes=db_indexes, workers=workers)
     except Exception as e:  # noqa: BLE001 - reported to the parent, never silently dropped
         err = f"{type(e).__name__}: {e}"
     if q is not None:
