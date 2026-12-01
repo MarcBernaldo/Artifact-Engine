@@ -47,6 +47,8 @@ RETIRED = {
     "severity": "level", "list_severity": "list_level",
     "app_name": "process", "executable": "process", "dest": "path", "terminal": "tty",
     "run_time_local": "timestamp_local",
+    # report.txt, findings.csv and v_alerts read `suspicious` only (AE-125)
+    "flag": "suspicious (and the label in reason)",
 }
 
 

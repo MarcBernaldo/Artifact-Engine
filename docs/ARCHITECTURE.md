@@ -647,8 +647,8 @@ The same sweep over the `win_*` handlers gives:
   and the two cannot share a column without a column that says which.
 
 ### The `suspicious` column: `yes` or empty, never `no`
-Thirty-nine handlers (plus `core/lateral.py`) carry a `suspicious` column — all
-thirty-nine of the ninety win/lin handlers that do spell it out; outside those
+Forty-three handlers (plus `core/lateral.py`) carry a `suspicious` column — all
+forty-three of the ninety win/lin handlers that do spell it out; outside those
 handlers, `mem_findings` (v0.7.92) writes one
 in `art_mem_processes` — and every one of them writes the
 literal `yes` or the empty string — nothing else. The empty value is what makes
@@ -1382,9 +1382,9 @@ C:\Cases\mi-caso\
 - **fortigate**: the `fortigate` parser (lin_fortigate) probes each file's
   first line for the FortiOS shape and builds one flagged timeline
   (`art_fortigate.csv`, category network): `timestamp_utc` from `eventtime` (any FortiOS
-  epoch precision), glued records split, and `flag` = utm_<subtype> for
+  epoch precision), glued records split, and `reason` = utm_<subtype> for
   firewall detections (blocked / high risk), admin_login[_failed], auth_failed,
-  sslvpn_session. Two on-disk shapes are read transparently: raw syslog
+  sslvpn_session -- `suspicious` on all but the VPN sessions, which are context. Two on-disk shapes are read transparently: raw syslog
   (`date=… key="value"`) and the **FortiAnalyzer CSV export** (one record/line,
   each field a quoted `key=value` cell, no header) — the latter parsed with the
   csv module (`csv_ok=True` keeps `.csv` in the fallback; string values keep and

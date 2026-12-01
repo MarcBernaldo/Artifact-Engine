@@ -5,7 +5,8 @@ since v0.7.166, every other home `/etc/passwd` declares -- a service account's
 (`www-data` in /var/www, `postgres` in /var/lib/postgresql) is where a shell
 obtained through that service leaves its commands. Covers bash, the other common
 shells (zsh/sh/ash) and fish (`~/.local/share/fish/fish_history`, v0.7.166) so a
-non-bash user's commands are not missed; a `shell` column says which. A `flag` column marks matches from the
+non-bash user's commands are not missed; a `shell` column says which. A
+`suspicious` column (the match in `reason`) marks matches from the
 analyst-editable `assets/suspicious_tools.txt` list (named offensive tooling);
 technique-level detection (reverse shells, GTFOBins escapes) stays in gtfobins.
 
@@ -199,7 +200,10 @@ def run(ctx) -> None:
     # analyst-editable named-tooling indicators (suspicious_tools.txt); the
     # technique-level hunt (reverse shells, GTFOBins escapes) is alert_gtfobins.csv.
     tools = load_indicators(Path(ctx.assets) / "suspicious_tools.txt")
-    rows = [[seq, user, shell, when, "+".join(match_labels(tools, cmd)) if tools else "", cmd]
-            for user, shell, seq, when, cmd in iter_history_timed(root(ctx.evidence))]
+    rows = []
+    for user, shell, seq, when, cmd in iter_history_timed(root(ctx.evidence)):
+        reason = "+".join(match_labels(tools, cmd)) if tools else ""
+        rows.append([seq, user, shell, when, "yes" if reason else "", reason, cmd])
     write_csv(ctx.out, "art_shell_history.csv",
-              ["id", "user", "shell", "timestamp_utc", "flag", "command_line"], rows)
+              ["id", "user", "shell", "timestamp_utc", "suspicious", "reason", "command_line"],
+              rows)

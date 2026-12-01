@@ -5,8 +5,8 @@
 #   - Windows program FILE NAMES (Amcache, Prefetch, ShimCache, ...)
 #                                              -> alert_suspicious_tools.csv (exec_hunt);
 #     the action categories (lsass_dump, shadow_delete, ...) are not asked there
-#   - PowerShell ConsoleHost history           -> art_consolehost.csv `flag` column
-#   - Linux per-user shell history             -> art_shell_history.csv `flag` column
+#   - PowerShell ConsoleHost history           -> art_consolehost.csv `suspicious`/`reason`
+#   - Linux per-user shell history             -> art_shell_history.csv `suspicious`/`reason`
 #   - memory image command lines               -> alert_mem.csv
 #
 # Format (same as web_suspicious.txt):

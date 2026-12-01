@@ -7,7 +7,7 @@ counterpart of the Linux `bash` parser, and often the only place attacker
 console activity is visible when 4688 has no command line.
 
 Multi-line commands are stored with a trailing backtick per continuation
-line; they are re-joined into one row. A `flag` column marks low-FP attacker
+line; they are re-joined into one row. A `suspicious` column (why, in `reason`) marks low-FP attacker
 idioms (download cradle, -EncodedCommand payloads, Defender tampering,
 LOLBin downloads, credential-access tooling) plus any match from the
 analyst-editable `assets/suspicious_tools.txt` indicator list (named
@@ -83,6 +83,9 @@ def iter_history(evidence: Path):
 
 def run(ctx) -> None:
     tools = load_indicators(Path(ctx.assets) / "suspicious_tools.txt")
-    rows = [[seq, user, _flag(cmd, tools), cmd]
-            for user, seq, cmd in iter_history(Path(ctx.evidence))]
-    write_csv(ctx.out, "art_consolehost.csv", ["id", "user", "flag", "command_line"], rows)
+    rows = []
+    for user, seq, cmd in iter_history(Path(ctx.evidence)):
+        reason = _flag(cmd, tools)
+        rows.append([seq, user, "yes" if reason else "", reason, cmd])
+    write_csv(ctx.out, "art_consolehost.csv",
+              ["id", "user", "suspicious", "reason", "command_line"], rows)

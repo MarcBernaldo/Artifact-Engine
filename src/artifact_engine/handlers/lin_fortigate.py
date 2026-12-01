@@ -8,7 +8,8 @@ accepted transparently:
   - FortiAnalyzer CSV export: one record per line, each field a CSV cell of the
     form key=value, string values wrapped in doubled quotes, no header row.
 
-Every record is surfaced; `flag` marks what the analyst reads first:
+Every record is surfaced; `reason` labels what the analyst reads first, and
+`suspicious` is set on all of them but the VPN sessions, which are context:
 
   utm_<subtype>       the firewall itself detected/blocked something (virus,
                       ips, webfilter, anomaly, dlp, ssl, ssh, cifs, app-ctrl)
@@ -44,7 +45,7 @@ _RECORD_SPLIT = re.compile(r"(?=\bdate=\d{4}-\d{2}-\d{2}\b)")
 _PROBE_RAW = re.compile(r"^\s*date=\d{4}-\d{2}-\d{2}\s")
 _PROBE_CSV = re.compile(r'^\s*"(?:itime|date)=')
 
-_HEADER = ["timestamp_utc", "timestamp_local", "flag", "type", "subtype", "level", "action",
+_HEADER = ["timestamp_utc", "timestamp_local", "suspicious", "reason", "type", "subtype", "level", "action",
            "source_ip", "source_port", "destination_ip", "destination_port", "service", "user", "country",
            "detail"]
 
@@ -91,6 +92,17 @@ def _flag(r: dict) -> str:
     return ""
 
 
+# A label that is context, not a finding: every VPN session of a firewall is one,
+# and as `suspicious` they would bury the rest of report.txt's Findings.
+_CONTEXT = {"sslvpn_session"}
+
+
+def _judge(r: dict) -> tuple[str, str]:
+    """(`suspicious`, `reason`): the label `_flag` gives, and whether it is a finding."""
+    reason = _flag(r)
+    return ("yes" if reason and reason not in _CONTEXT else ""), reason
+
+
 def _detail(r: dict) -> str:
     parts = []
     for key in ("attack", "virus", "filename", "hostname", "url", "app", "qname",
@@ -105,7 +117,7 @@ def _row(r: dict) -> list:
     return [
         _epoch_utc(r.get("eventtime", "")),
         (r.get("date", "") + " " + r.get("time", "")).strip(),
-        _flag(r),
+        *_judge(r),
         r.get("type", ""), r.get("subtype", ""), r.get("level", ""),
         r.get("action", ""),
         r.get("srcip", ""), r.get("srcport", ""),

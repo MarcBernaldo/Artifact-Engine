@@ -1,6 +1,6 @@
 id: art_fortigate
 name: "FortiGate log timeline"
-description: "FortiOS traffic, event and UTM logs (key=value syslog or a FortiAnalyzer CSV export) as one timeline, timestamp_utc from eventtime. Flags UTM blocks and high-risk detections, administrator logins, failed authentications and SSL-VPN sessions."
+description: "FortiOS traffic, event and UTM logs (key=value syslog or a FortiAnalyzer CSV export) as one timeline, timestamp_utc from eventtime. Flags UTM blocks and high-risk detections, administrator logins and failed authentications; SSL-VPN sessions are labelled as context, not flagged."
 source: "A loose fortigate[-label] folder (syslog, or a FortiAnalyzer CSV export)"
 kind: artifact
 os: linux

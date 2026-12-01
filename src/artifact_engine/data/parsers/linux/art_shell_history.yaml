@@ -1,6 +1,6 @@
 id: art_shell_history
 name: "Shell history"
-description: "Shell history of every account (bash, zsh, sh, ash, fish) from /home, /root and every home /etc/passwd names, in on-disk order, with the time of each command where the shell recorded it. The flag column marks named offensive tools from suspicious_tools.txt."
+description: "Shell history of every account (bash, zsh, sh, ash, fish) from /home, /root and every home /etc/passwd names, in on-disk order, with the time of each command where the shell recorded it. The suspicious column marks named offensive tools from suspicious_tools.txt, which one in reason."
 source: "Each user's shell history (bash, zsh, sh, ash, fish), every home /etc/passwd names"
 kind: artifact
 os: linux

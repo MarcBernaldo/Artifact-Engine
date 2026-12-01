@@ -94,7 +94,7 @@ def test_an_old_viminfo_without_times_still_reads(tmp_path):
 
 
 def test_files_opened_in_vim_are_flagged_by_what_they_are(tmp_path):
-    rows = {r["value"]: r["flag"] for r in _rows(tmp_path, {".viminfo": VIMINFO})}
+    rows = {r["value"]: r["reason"] for r in _rows(tmp_path, {".viminfo": VIMINFO})}
     assert rows["/etc/shadow"] == "sensitive_file"
     assert rows["/var/log/auth.log"] == "log_edit"
     assert rows["/home/jdoe/notes.txt"] == ""
@@ -102,7 +102,7 @@ def test_files_opened_in_vim_are_flagged_by_what_they_are(tmp_path):
 
 def test_named_tools_are_flagged_in_commands(tmp_path):
     rows = _rows(tmp_path, {".viminfo": VIMINFO}, tools="curl-pipe = curl .*\\| *sh\n")
-    assert [(r["kind"], r["flag"]) for r in rows if r["flag"] and r["kind"] != "file"] == [
+    assert [(r["kind"], r["reason"]) for r in rows if r["reason"] and r["kind"] != "file"] == [
         ("command", "curl-pipe")]
 
 

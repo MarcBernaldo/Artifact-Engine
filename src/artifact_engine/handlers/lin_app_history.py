@@ -13,7 +13,7 @@ vim 8+ writes an epoch after each history entry and mark (`|2,...` / `|4,...`
 lines), so most vim rows carry a time; wget's carries the HSTS creation time;
 the plain histories carry none.
 
-`flag` uses the same analyst-editable `assets/suspicious_tools.txt` labels as
+`suspicious` / `reason` use the same analyst-editable `assets/suspicious_tools.txt` labels as
 `art_shell_history`, plus two of its own: `sensitive_file` (shadow, sudoers, SSH keys opened
 in vim) and `log_edit` (a log or a shell history opened in vim -- reading a log
 is what less is for; opening one in an editor is how lines disappear).
@@ -29,7 +29,7 @@ from artifact_engine.handlers._indicators import load_indicators, match_labels
 from artifact_engine.handlers._lincommon import read_lines, root, write_csv
 from artifact_engine.handlers.lin_bash import _home_dirs
 
-HEADER = ["id", "user", "tool", "kind", "value", "timestamp_utc", "flag"]
+HEADER = ["id", "user", "tool", "kind", "value", "timestamp_utc", "suspicious", "reason"]
 
 # file name -> (tool, kind) for histories that are one entry per line
 _PLAIN = {
@@ -188,5 +188,6 @@ def run(ctx) -> None:
             continue
         seen.add(rp)
         for seq, (tool, kind, value, when) in enumerate(_entries(home), 1):
-            rows.append([seq, user, tool, kind, value, when, _flag(tools, tool, kind, value)])
+            reason = _flag(tools, tool, kind, value)
+            rows.append([seq, user, tool, kind, value, when, "yes" if reason else "", reason])
     write_csv(ctx.out, "art_app_history.csv", HEADER, rows)
