@@ -1465,6 +1465,25 @@ hashed rather than size+mtime because "almost always right" is the wrong standar
 for a forensic deliverable. It matters because consolidation measured ~29% of a
 53-minute run with 99.9% of that in a single merged host, which does not change
 between runs unless its parsers did.
+**When only some inputs changed, only their tables are reloaded** (AE-129). The
+marker also records each table with the inputs it came from (and, merged, its
+counts), the code-and-settings digest, and the `.db`'s size and time. A `.db`-only
+build of the same code over that very `.db` keeps every table whose inputs are
+the same files with the same content, drops the others and the views, loads the
+changed and new inputs, and puts indexes and views back over the result -- the
+same `.db` a full build gives (tested input by input against one). Anything it
+cannot vouch for is a build in full: an `.xlsx` asked for, `--force`, other code
+or settings, a `.db` changed since the marker or open in another program (which
+a full build leaves as it was, said locked), a table or view in it the marker
+does not record, or a kept table that would now get another name (a new input
+sorting before it with the same name). The marker is removed before any output
+is rewritten, so a build that stops part way is never taken for a finished one,
+and a merged unit found unchanged reports the volume counts it was built with
+(they were zero before). The run says how many tables it kept per unit.
+Table names are unique WITHOUT case, as SQLite compares them: two inputs named
+`Foo.csv` and `foo.csv` were one table, the second dropping the first.
+Measured on a real 78-table unit: 104 s in full; 2 s when one small input
+changed; 80 s when it was the biggest one, which dominates any build.
 
 **Phase 0 is append-only.** It hashes the originals that are not in `traces.csv`
 yet and appends them under their own dated `Added:` section, because a later

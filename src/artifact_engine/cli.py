@@ -390,6 +390,10 @@ def _consolidate_all(results, cfg: Config, root: Path,
                  f"(--force rebuilds anyway):")
         for name, st in skipped:
             log.info(f"    {name}: {st.get('inputs', 0)} input(s), all identical")
+    for (u, _r), st in zip(units, stats):
+        if st.get("reused"):
+            log.info(f"[=] {u.name}: {st['reused']} table(s) kept from the last build, "
+                     f"only the ones whose inputs changed reloaded")
 
     # report.txt per unit, in the parent: cheap (text only), keeps logging here,
     # and lets the pool worker stay pure/picklable.

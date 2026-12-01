@@ -141,6 +141,65 @@ class _Part:
     merged: dict | None = None          # a merged group's counts
 
 
+class _Restart(Exception):
+    """An incremental build found the `.db` is not the one its marker describes,
+    or the kept tables would not keep their names: it is built again in full."""
+
+
+@dataclass
+class _Incr:
+    """What an incremental build may keep (AE-129): the previous build's tables
+    by their inputs, and the inputs whose content has not changed since."""
+
+    tables: dict[tuple[str, ...], dict]
+    same: set[str]
+    reused: int = 0
+
+    @property
+    def names(self) -> set[str]:
+        return {r["name"] for r in self.tables.values()}
+
+    def kept(self, inputs: list[str]) -> dict | None:
+        """The previous table of exactly these inputs, all unchanged; else None."""
+        rec = self.tables.get(tuple(inputs))
+        if rec is not None and all(i in self.same for i in inputs):
+            return rec
+        return None
+
+
+def _incr_prepare(conn: sqlite3.Connection, incr: _Incr, keep: set[str]) -> None:
+    """Before an incremental build loads anything: the views go (made again at
+    the end, over the tables there are then) and so does every table not kept.
+    A table or view the previous build did not write, or a kept table that is
+    gone, means the `.db` is not the one the marker describes: built in full."""
+    have = {r[0] for r in conn.execute(
+        "SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    views = {r[0] for r in conn.execute(
+        "SELECT name FROM main.sqlite_master WHERE type='view'")}
+    if have - incr.names or keep - have:
+        raise _Restart("the tables in the .db are not the ones the last build wrote")
+    if views - {dbnav.VIEW_ALERTS, dbnav.VIEW_LOGONS, dbnav.VIEW_TIMELINE}:
+        raise _Restart("a view the last build did not write")
+    for v in sorted(views):
+        conn.execute(f"DROP VIEW IF EXISTS main.{_q(v)}")
+    for t in sorted(have - keep):
+        conn.execute(f"DROP TABLE IF EXISTS main.{_q(t)}")
+    conn.commit()
+
+
+def _keep_table(incr: _Incr, rec: dict, name: str, records: list[dict],
+                dropped: dict[str, int] | None) -> None:
+    """A table kept from the previous build. It must get the name it had: if
+    the names around it moved, the build starts over in full."""
+    if rec["name"] != name:
+        raise _Restart(f"a kept table would change its name ({name})")
+    incr.reused += 1
+    records.append(rec)
+    n = int(rec.get("dropped") or 0)
+    if n and dropped is not None:
+        dropped[name] = dropped.get(name, 0) + n
+
+
 def _part_dir(machine: Machine) -> Path:
     """Where a build's workers write their tables: inside the machine's `CSVs`
     folder, which phase 0, the raw sweep and the inputs' walk all leave alone
@@ -368,13 +427,16 @@ def lr_table(stem: str) -> str:
 
 
 def _unique(name: str, used: set[str]) -> str:
+    """`name`, cut to 31 characters and made unique among `used` -- WITHOUT case,
+    as SQLite and Excel compare names: `Foo` and `foo` are one table, and the
+    second one written dropped the first. `used` holds the names lowercased."""
     name = name[:31]
     base, i = name, 1
-    while name in used:
+    while name.lower() in used:
         suffix = f"_{i}"
         name = base[: 31 - len(suffix)] + suffix
         i += 1
-    used.add(name)
+    used.add(name.lower())
     return name
 
 
@@ -410,7 +472,8 @@ def count_inputs(machine: Machine) -> int:
 def build(machine: Machine, on_step: Callable[[], None] | None = None,
           emit_db: bool = True, emit_xlsx: bool = True,
           db_indexes: bool = True, dropped: dict[str, int] | None = None,
-          workers: int = 1) -> list[str]:
+          workers: int = 1, incr: _Incr | None = None,
+          records: list[dict] | None = None) -> list[str]:
     """Build the machine's .db and/or .xlsx from every CSV and JSON (no size filtering).
 
     Named from `Machine.out_base`: `<machine>/<name>` for every unit but a memory
@@ -437,6 +500,11 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
     database of its own, and copied into the `.db` in order (AE-129): loading is
     the cost, single-threaded the `csv` parse, and a host's few big tables
     (MFT, USN, the event logs) are what a run waits for.
+
+    With `incr` (`build_unit`'s incremental rebuild) the `.db` is not rebuilt
+    from scratch: the tables of unchanged inputs are kept, the others dropped
+    and loaded again. `records` receives every table written or kept, with its
+    input, for the marker.
 
     Once every table is in the .db it gets its indexes (`db_indexes`) and its views
     (`core/dbnav.py`): what a SQLite browser needs to work in it.
@@ -465,7 +533,16 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
 
     conn: sqlite3.Connection | None = None
     scratch: Path | None = None
-    if emit_db:
+    if records is None:
+        records = []
+    rels = {f: f"{machine.name}/{f.relative_to(machine.path).as_posix()}"
+            for f in csv_candidates + json_candidates}
+    keep = {f: incr.kept([rels[f]]) if incr is not None else None
+            for f in csv_candidates + json_candidates}
+    if emit_db and incr is not None:
+        # Incremental (AE-129): the tables of unchanged inputs stay where they are.
+        conn = sqlite3.connect(db_path)
+    elif emit_db:
         # Rebuild from scratch so re-consolidation can't leave stale tables behind.
         try:
             db_path.unlink(missing_ok=True)
@@ -522,17 +599,25 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
 
     parts = None
     try:
+        if incr is not None:
+            _incr_prepare(conn, incr, {r["name"] for r in keep.values() if r})
         # CSVs: handler parsers no longer emit header-only CSVs (a 0-row result
         # writes no file), so an empty table here only comes from a parser that
         # still produces one. The .xlsx mirrors the .db except over-limit sheets.
-        if workers > 1 and len(csv_candidates) > 1:
+        load = [f for f in csv_candidates if keep[f] is None]
+        if workers > 1 and len(load) > 1:
             part_dir.mkdir(parents=True, exist_ok=True)
             parts = _parts(_csv_part, [(f, part_dir / f"part{i}.db")
-                                       for i, f in enumerate(csv_candidates)],
-                           [f.name for f in csv_candidates],
-                           min(workers, len(csv_candidates)))
+                                       for i, f in enumerate(load)],
+                           [f.name for f in load], min(workers, len(load)))
         for csv_file in csv_candidates:
             name = _unique_name(csv_file, used)
+            if keep[csv_file] is not None:
+                _keep_table(incr, keep[csv_file], name, records, dropped)
+                db_written += 1
+                if on_step:
+                    on_step()
+                continue
             if parts is None:
                 shape = _load_csv(conn, name, csv_file, problems=not_built)
             else:
@@ -545,14 +630,23 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
             if on_step:        # db-pass tick (once per input, read or not)
                 on_step()
             if shape is None:
-                used.discard(name)
+                used.discard(name.lower())
                 continue
             db_written += 1
             if shape.skipped and dropped is not None:
                 dropped[name] = dropped.get(name, 0) + shape.skipped
+            records.append({"name": name, "inputs": [rels[csv_file]],
+                            "dropped": shape.skipped})
             _sheet(name)
         # LiveResponse JSON: each artifact (and the suspicious findings) as a table.
         for jf in json_candidates:
+            if keep[jf] is not None:
+                _keep_table(incr, keep[jf], _unique(lr_table(jf.stem), used), records,
+                            dropped)
+                db_written += 1
+                if on_step:
+                    on_step()
+                continue
             df = _read_json(jf)
             if on_step:
                 on_step()
@@ -563,6 +657,7 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
             if not wrote:
                 continue
             db_written += 1
+            records.append({"name": name, "inputs": [rels[jf]], "dropped": 0})
             _sheet(name)
         if scratch is None and db_written:
             tableload.detach_stage(conn, stage)
@@ -1139,7 +1234,8 @@ def _empty_stats(unit: Unit) -> dict:
 
 def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
                   emit_db: bool, emit_xlsx: bool, db_indexes: bool = True,
-                  workers: int = 1) -> dict:
+                  workers: int = 1, incr: _Incr | None = None,
+                  records: list[dict] | None = None) -> dict:
     """Fold a host's volumes into one .db/.xlsx. See `_fold_group` for the dedup."""
     stats = _empty_stats(unit)
     groups, names = _unit_groups(unit)
@@ -1151,7 +1247,17 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
     xlsx_path = unit.output(".xlsx")
     tmp_db: Path | None = None
     conn: sqlite3.Connection | None = None
-    if emit_db:
+    if records is None:
+        records = []
+    member = dict(zip(unit.labels, unit.members))
+    keys = sorted(groups)
+    rels = {k: sorted(f"{member[lb].name}/{p.relative_to(member[lb].path).as_posix()}"
+                      for lb, p in groups[k]) for k in keys}
+    keep = {k: incr.kept(rels[k]) if incr is not None else None for k in keys}
+    if emit_db and incr is not None:
+        # Incremental (AE-129): the tables of unchanged artifacts stay where they are.
+        conn = sqlite3.connect(db_path)
+    elif emit_db:
         try:
             db_path.unlink(missing_ok=True)     # rebuilt from scratch, no stale tables
         except OSError as e:
@@ -1198,18 +1304,24 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
     db_written = xlsx_written = 0
     parts = None
     try:
-        keys = sorted(groups)
+        if incr is not None:
+            _incr_prepare(conn, incr, {r["name"] for r in keep.values() if r})
+        load = [k for k in keys if keep[k] is None]
         part_dir = _part_dir(unit.primary)
-        if workers > 1 and len(keys) > 1:
+        if workers > 1 and len(load) > 1:
             part_dir.mkdir(parents=True, exist_ok=True)
             parts = _parts(_merge_part, [(groups[k], roots, list(unit.labels),
                                           part_dir / f"part{i}.db")
-                                         for i, k in enumerate(keys)],
-                           [names[k] for k in keys], min(workers, len(keys)))
+                                         for i, k in enumerate(load)],
+                           [names[k] for k in load], min(workers, len(load)))
         for key in keys:
             sources = groups[key]
             name = _unique(names[key], used)
-            if parts is None:
+            rec = keep[key]
+            if rec is not None:
+                _keep_table(incr, rec, name, records, None)
+                counts = rec["counts"]
+            elif parts is None:
                 counts = _merge_group(conn, name, sources, roots, list(unit.labels),
                                       stats["not_built"])
             else:
@@ -1227,6 +1339,17 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
             if on_step:
                 for _ in sources:           # one db-pass tick per input file
                     on_step()
+            if rec is not None:
+                merged_rows = rec["merged_rows"]
+            else:
+                merged_rows = conn.execute(
+                    f"SELECT COUNT(*) FROM {_q(name)}").fetchone()[0] if staged else 0
+                # Every table in the .db is recorded -- one volume's header-only
+                # artifact too -- so the next incremental build knows them all.
+                if conn.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' "
+                                "AND name=?", (name,)).fetchone():
+                    records.append({"name": name, "inputs": rels[key], "counts": counts,
+                                    "merged_rows": merged_rows})
             if not staged:
                 continue
             db_written += 1
@@ -1236,8 +1359,7 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
             stats["total_rows"] += staged
             for label, n in unique.items():
                 stats["unique"][label] = stats["unique"].get(label, 0) + n
-            stats["merged_rows"] += conn.execute(
-                f"SELECT COUNT(*) FROM {_q(name)}").fetchone()[0]
+            stats["merged_rows"] += merged_rows
             if xls is not None:
                 # Every table only exists in the .db: its sheet is streamed back
                 # out of it.
@@ -1261,7 +1383,9 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
             # high-water mark of the biggest artifact it ever staged (measured:
             # 214 MB of file for 94k surviving rows). VACUUM rewrites it down to
             # what is actually left -- cheap here, since that is the small part.
-            if emit_db and tmp_db is None and db_written:
+            # Not on an incremental build: it would rewrite the whole .db to
+            # save the pages of the few tables it reloaded.
+            if emit_db and tmp_db is None and db_written and incr is None:
                 conn.execute("VACUUM")
         except sqlite3.Error as e:
             log.debug(f"merge: {unit.name}: {e}")
@@ -1324,12 +1448,19 @@ def unit_fingerprint(unit: Unit, emit_db: bool, emit_xlsx: bool,
     files = {rel: _file_digest(pth) for rel, pth in _unit_inputs(unit)}
     h = hashlib.sha1()
     h.update(repr(sorted(files.items())).encode("utf-8"))
-    # The code that turns those inputs into outputs, and the settings that change
-    # what is produced -- flipping emit_xlsx must rebuild, not report "unchanged".
+    h.update(_code_digest(unit, emit_db, emit_xlsx, db_indexes).encode("utf-8"))
+    return h.hexdigest()[:16], files
+
+
+def _code_digest(unit: Unit, emit_db: bool, emit_xlsx: bool, db_indexes: bool) -> str:
+    """The code that turns a unit's inputs into outputs, and the settings that
+    change what is produced -- flipping emit_xlsx must rebuild, not report
+    "unchanged". An incremental build keeps tables only while this holds."""
+    h = hashlib.sha1()
     h.update(runner._handler_closure("artifact_engine.core.consolidate:build"))
     h.update(repr([unit.merged, emit_db, emit_xlsx, db_indexes,
                    [m.name for m in unit.members], list(unit.labels)]).encode("utf-8"))
-    return h.hexdigest()[:16], files
+    return h.hexdigest()[:16]
 
 
 def _marker(unit: Unit) -> Path:
@@ -1364,27 +1495,118 @@ def unit_cache_state(unit: Unit, emit_db: bool, emit_xlsx: bool,
         return False, detail
     dropped = prev.get("dropped")
     detail["dropped"] = dropped if isinstance(dropped, dict) else {}
+    tables = prev.get("tables")
+    detail["tables"] = tables if isinstance(tables, list) else []
     return True, detail
+
+
+def _db_stat(unit: Unit) -> list[int] | None:
+    """Size and modification time of the unit's `.db`: an incremental build only
+    builds on the `.db` the marker was written for, untouched since."""
+    try:
+        st = unit.output(".db").stat()
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns]
 
 
 def _write_marker(unit: Unit, emit_db: bool, emit_xlsx: bool,
                   db_indexes: bool, fingerprint: tuple[str, dict[str, str]],
-                  dropped: dict[str, int]) -> None:
+                  dropped: dict[str, int], code: str = "",
+                  tables: list[dict] | None = None) -> None:
     """`fingerprint` is the one taken before the build read its inputs (AE-129:
     hashing them again afterwards was a second full read of every input, 7 s on
     a 15 GB unit). Taken first, it is the safe direction too: an input changed
     while the build ran no longer matches, and the next run rebuilds. `dropped`
-    is kept so a run that finds the unit unchanged still says what is not in it."""
+    is kept so a run that finds the unit unchanged still says what is not in it.
+    `code`, `tables` (each table, its inputs and counts) and the `.db`'s size and
+    time are what the next build needs to reload only the tables whose inputs
+    changed (`_incremental`)."""
     digest, files = fingerprint
     try:
         _marker(unit).write_text(jsonlib.dumps(
             {"fingerprint": digest, "engine": __version__,
              "built_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "emit_db": emit_db, "emit_xlsx": emit_xlsx, "db_indexes": db_indexes,
-             "files": files, "dropped": dropped},
+             "files": files, "dropped": dropped, "code": code,
+             "tables": tables or [], "db_stat": _db_stat(unit) if emit_db else None},
             indent=0), encoding="utf-8")
     except OSError as e:
         log.debug(f"could not write {_marker(unit).name}: {e}")
+
+
+def _incremental(unit: Unit, emit_db: bool, emit_xlsx: bool, code: str,
+                 files: dict[str, str], prev: dict | None) -> _Incr | None:
+    """What this build may keep of the last one, or None for a build in full.
+
+    Only a `.db`-only build of the same code and settings, over the very `.db`
+    the last marker was written for (its size and time unchanged), keeps
+    anything: an .xlsx is one workbook and is written whole. A table is kept
+    when its inputs are the same files with the same content; the rest of the
+    checks -- the tables in the `.db` are the recorded ones, each kept table
+    keeps its name -- run as the build goes (`_incr_prepare`, `_keep_table`)."""
+    if not emit_db or emit_xlsx or not isinstance(prev, dict):
+        return None
+    tables, old = prev.get("tables"), prev.get("files")
+    if (prev.get("code") != code or not isinstance(tables, list) or not tables
+            or not isinstance(old, dict)):
+        return None
+    if prev.get("db_stat") is None or prev.get("db_stat") != _db_stat(unit):
+        return None
+    try:
+        by_inputs = {tuple(r["inputs"]): r for r in tables if isinstance(r["name"], str)}
+    except (KeyError, TypeError):
+        return None
+    same = {k for k, v in files.items() if old.get(k) == v and v != "unreadable"}
+    return _Incr(by_inputs, same)
+
+
+def _in_use(path: Path) -> bool:
+    """Whether another program holds `path` open (a SQLite browser, Excel).
+
+    A full build cannot delete such a `.db` and leaves it as it was, said as
+    locked; an incremental one could still write into it, and one that then had
+    to start over in full would leave it half rebuilt. So an open `.db` gets the
+    full build's treatment. Asked by opening it with no sharing at all, which
+    Windows refuses while any other handle is open; nothing is read or changed."""
+    import os
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                wintypes.HANDLE]
+    h = k32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)  # GENERIC_READ, OPEN_EXISTING
+    if h is None or h == wintypes.HANDLE(-1).value:
+        return True
+    k32.CloseHandle(wintypes.HANDLE(h))
+    return False
+
+
+def _stats_from_tables(unit: Unit, tables: list) -> dict:
+    """A merged unit's counts, summed from its marker's tables: what a unit found
+    unchanged reports, as the build that wrote them did."""
+    st = _empty_stats(unit)
+    for r in tables:
+        c = r.get("counts") if isinstance(r, dict) else None
+        if not isinstance(c, dict):
+            continue
+        if c.get("drop"):
+            st["dropped"][r["name"]] = st["dropped"].get(r["name"], 0) + c["drop"]
+        if not c.get("staged"):
+            continue
+        st["tables"] += 1
+        for label, n in c.get("per_vol", {}).items():
+            st["rows"][label] = st["rows"].get(label, 0) + n
+            st["artifacts"][label] = st["artifacts"].get(label, 0) + 1
+        st["total_rows"] += c["staged"]
+        for label, n in c.get("unique", {}).items():
+            st["unique"][label] = st["unique"].get(label, 0) + n
+        st["merged_rows"] += r.get("merged_rows", 0)
+    return st
 
 
 def build_unit(unit: Unit, on_step: Callable[[], None] | None = None,
@@ -1397,6 +1619,10 @@ def build_unit(unit: Unit, on_step: Callable[[], None] | None = None,
     sat in ONE unit, which does not change between runs unless its parsers did --
     so re-running the pipeline after touching one host was rebuilding every other
     host's database for nothing.
+
+    When only some inputs changed, a `.db`-only build reloads only their tables
+    and keeps the rest (AE-129, `_incremental`); anything it cannot vouch for
+    makes it a build in full. `stats["reused"]` counts the tables kept.
     """
     if not emit_db and not emit_xlsx:
         return _empty_stats(unit)
@@ -1406,24 +1632,51 @@ def build_unit(unit: Unit, on_step: Callable[[], None] | None = None,
     if not force:
         cached, detail = unit_cache_state(unit, emit_db, emit_xlsx, db_indexes, fingerprint)
         if cached:
-            st = _empty_stats(unit)
+            st = (_stats_from_tables(unit, detail["tables"]) if unit.merged
+                  else _empty_stats(unit))
             st["cached"], st["inputs"] = True, detail["inputs"]
             st["dropped"] = detail.get("dropped") or {}
             return st
-    if not unit.merged:
-        stats = _empty_stats(unit)
-        stats["not_built"] = build(unit.primary, on_step=on_step, emit_db=emit_db,
-                                   emit_xlsx=emit_xlsx, db_indexes=db_indexes,
-                                   dropped=stats["dropped"], workers=workers)
-    else:
-        stats = _build_merged(unit, on_step, emit_db, emit_xlsx, db_indexes, workers)
+    code = _code_digest(unit, emit_db, emit_xlsx, db_indexes)
+    try:
+        prev = jsonlib.loads(_marker(unit).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        prev = None
+    # From here the outputs are being rewritten: a build that stops part way must
+    # not leave a marker vouching for them.
+    try:
+        _marker(unit).unlink(missing_ok=True)
+    except OSError as e:
+        log.debug(f"could not remove {_marker(unit).name}: {e}")
+    incr = None if force else _incremental(unit, emit_db, emit_xlsx, code,
+                                           fingerprint[1], prev)
+    if incr is not None and _in_use(unit.output(".db")):
+        incr = None                     # the full build says it is locked, and keeps it
+    while True:
+        tables: list[dict] = []
+        try:
+            if not unit.merged:
+                stats = _empty_stats(unit)
+                stats["not_built"] = build(unit.primary, on_step=on_step, emit_db=emit_db,
+                                           emit_xlsx=emit_xlsx, db_indexes=db_indexes,
+                                           dropped=stats["dropped"], workers=workers,
+                                           incr=incr, records=tables)
+            else:
+                stats = _build_merged(unit, on_step, emit_db, emit_xlsx, db_indexes,
+                                      workers, incr=incr, records=tables)
+            break
+        except _Restart as e:
+            log.info(f"    {unit.name}: building in full ({e})")
+            incr = None
+    stats["reused"] = incr.reused if incr is not None else 0
     if stats["not_built"]:
         # The marker means "these outputs were built from these inputs", and the
         # next run skips a marked unit. Writing it over an output that was never
         # produced -- a locked .db is still THERE, just stale -- turns one locked
         # file into a case that is never rebuilt and never says why.
         return stats
-    _write_marker(unit, emit_db, emit_xlsx, db_indexes, fingerprint, stats["dropped"])
+    _write_marker(unit, emit_db, emit_xlsx, db_indexes, fingerprint, stats["dropped"],
+                  code, tables)
     return stats
 
 

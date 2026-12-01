@@ -294,6 +294,10 @@ every CSV and JSON feeding them still hashes to what produced them (content, not
 size and mtime — a rewrite to the same length would otherwise leave you reading a
 database that silently does not contain it). A deleted output rebuilds regardless
 of the marker. The run says which units it skipped and how many inputs it checked.
+When only some inputs changed, a `.db`-only build reloads only their tables and
+keeps the rest, as long as the code, the settings and the `.db` are as the last
+build left them and the `.db` is not open in another program; otherwise, as with
+`emit_xlsx` or `--force`, the unit is rebuilt whole.
 
 `cached` is its own status and not `skipped`, because they answer different
 questions: `skipped` means this machine has no such artifact, `cached` means an
