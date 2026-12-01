@@ -1826,6 +1826,11 @@ def test_sigma_repeats_of_one_match_are_one_row_with_count_and_span(tmp_path, mo
     monkeypatch.setattr(lin_sigma, "load_rules", lambda custom=None, fork=None: rules)
     log = tmp_path / "[root]" / "var" / "log"
     log.mkdir(parents=True)
+    # the host's zone and when the acquisition ran: a yearless local stamp to UTC
+    (tmp_path / "[root]" / "etc").mkdir()
+    (tmp_path / "[root]" / "etc" / "timezone").write_text("Europe/Madrid\n", encoding="utf-8")
+    (tmp_path / "uac.log").write_text("2023-11-20 10:00:00 +0100 UAC started\n",
+                                      encoding="utf-8")
     (log / "syslog").write_text(
         "Nov 14 22:00:00 HOST-01 crontab[101]: (root) REPLACE (root)\n"
         "Nov 14 22:05:00 HOST-01 crontab[102]: (root) REPLACE (root)\n"
@@ -1836,10 +1841,10 @@ def test_sigma_repeats_of_one_match_are_one_row_with_count_and_span(tmp_path, mo
     lin_sigma.run(_ctx(tmp_path, out))
     with open(out / "alert_log_sigma.csv", encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh))
-    assert [(r["first_seen"], r["last_seen"], r["count"], r["match"]) for r in rows] == [
-        ("Nov 14 22:00:00", "Nov 14 22:10:00", "3",
+    assert [(r["first_seen_utc"], r["last_seen_utc"], r["count"], r["match"]) for r in rows] == [
+        ("2023-11-14 21:00:00", "2023-11-14 21:10:00", "3",
          "Nov 14 22:00:00 HOST-01 crontab[101]: (root) REPLACE (root)"),
-        ("Nov 14 22:07:00", "Nov 14 22:07:00", "1",
+        ("2023-11-14 21:07:00", "2023-11-14 21:07:00", "1",
          "Nov 14 22:07:00 HOST-01 crontab[103]: (jdoe) REPLACE (jdoe)"),
     ]
 
@@ -6022,3 +6027,28 @@ def test_fortigate_vpn_sessions_are_labelled_but_not_findings():
     assert _judge(vpn) == ("", "sslvpn_session")
     assert _judge(bad) == ("yes", "auth_failed")
     assert _judge({"type": "traffic"}) == ("", "")
+
+
+def test_sigma_auditd_times_are_utc_and_span_the_rotations(tmp_path, monkeypatch):
+    """AE-125: an auditd record's time is its epoch, written as UTC; the rotations
+    are read newest first, so first and last are the earliest and latest, not the
+    last one read."""
+    import csv
+
+    from artifact_engine.core.sigma_engine import CompiledRule
+    from artifact_engine.handlers import lin_sigma
+
+    rules = (CompiledRule("User command", "medium", "id9", "", "auditd", "auditd",
+                          "SELECT * FROM auditd WHERE type = 'USER_CMD'"),)
+    monkeypatch.setattr(lin_sigma, "load_rules", lambda custom=None, fork=None: rules)
+    audit = tmp_path / "[root]" / "var" / "log" / "audit"
+    audit.mkdir(parents=True)
+    line = "type=USER_CMD msg=audit({}:{}): pid=7 uid=0 cmd=6964 res=success\n"
+    (audit / "audit.log.1").write_text(line.format("1700000000.000", 10), encoding="utf-8")
+    (audit / "audit.log").write_text(line.format("1700003600.000", 10), encoding="utf-8")
+    out = tmp_path / "CSVs"
+    lin_sigma.run(_ctx(tmp_path, out))
+    with open(out / "alert_log_sigma.csv", encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    assert [(r["first_seen_utc"], r["last_seen_utc"], r["count"]) for r in rows] == [
+        ("2023-11-14 22:13:20", "2023-11-14 23:13:20", "2")]

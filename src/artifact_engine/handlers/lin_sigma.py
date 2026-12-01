@@ -33,8 +33,14 @@ says which command was typed, not which binary ran, so a bare name is written
 One row per distinct match, not per line: a rule that fires on the same message
 over and over (root's crontab REPLACEd by a job every few minutes was 1,400 rows
 of "Modifying Crontab" on one host) is one row with its `count` and the first
-and last time it matched (`first_seen`, `last_seen`). Distinct means same rule and same text once the line's
-own time and pid are taken out.
+and last time it matched (`first_seen_utc`, `last_seen_utc`). Distinct means same rule
+and same text once the line's own time and pid are taken out.
+
+Every time is UTC (AE-125): an auditd record's epoch; a syslog line's yearless
+local stamp and `ps`'s local start time through the host's zone and the year the
+file can hold (`_syslogtime.Clock`, as art_log_auth); shell history, bodyfile and
+sockets already are. Empty where the host's zone is unknown. They were kept as
+written, four bases in one column, and first and last compared them as text.
 """
 
 from __future__ import annotations
@@ -42,7 +48,7 @@ from __future__ import annotations
 import csv
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from artifact_engine.core.sigma_engine import CUSTOM_SIGMA, _retable, _run_rule, load_rules
@@ -56,6 +62,7 @@ from artifact_engine.handlers._lincommon import (
     write_csv,
 )
 from artifact_engine.handlers._procnet import _NO_PEER
+from artifact_engine.handlers._syslogtime import Clock
 from artifact_engine.handlers._tables import find_table
 from artifact_engine.handlers.lin_bash import iter_history_timed
 from artifact_engine.handlers.lin_proc_identity import exe_by_pid, pid_dirs, read_status
@@ -139,6 +146,7 @@ def _parse_auditd(lines) -> list[dict]:
         rtype, ts, serial, rest = m.groups()
         rec = _kv(rest)
         rec["type"], rec["_ts"], rec["_serial"], rec["message"] = rtype, ts, serial, ln
+        rec["_utc"] = _epoch_utc(ts)
         if serial not in groups:
             groups[serial] = []
             order.append(serial)
@@ -305,6 +313,14 @@ def _image(command: str) -> str:
         word = word.strip("'\"")
         return word if "/" in word else "/" + word
     return ""
+
+
+def _epoch_utc(value: str) -> str:
+    """An auditd `msg=audit(<epoch>:...)` time as UTC text; empty if it is not one."""
+    try:
+        return datetime.fromtimestamp(float(value), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError, OSError):
+        return ""
 
 
 def _lstart(value: str) -> str:
@@ -490,16 +506,24 @@ def run(ctx) -> None:
         if logdir.is_dir() else set()
     # Smallest first: auth.log/secure are read whole; the giant `messages` only
     # gets whatever budget is left (as its tail = most recent lines).
+    clock = Clock(ctx.evidence)
     syslog_rows: list[dict] = []
     for f in sorted(syslog_files, key=lambda p: p.stat().st_size):
         budget = _SYSLOG_MAX_LINES - len(syslog_rows)
         if budget <= 0:
             break
+        bound = clock.bound(f)
         for ln in tail_lines(f, budget):
             if ln.strip():
-                syslog_rows.append(_syslog_row(ln))
+                row = _syslog_row(ln)
+                row["_utc"] = clock.utc(row["timestamp"], bound) if row["timestamp"] else ""
+                syslog_rows.append(row)
 
     process_rows = _process_rows(base, ctx.evidence)
+    for row in process_rows:              # history is UTC already; ps is local
+        when = row["timestamp"]
+        row["_utc"] = (when if row["_src"] == "shell_history"
+                       else clock.utc(when, None) if when[:4].isdigit() else "")
     network_rows = _network_rows(csvs)
 
     # (rule_id, source, text) -> [level, title, source, tags, first, last, count, match, rule_id]
@@ -509,6 +533,8 @@ def run(ctx) -> None:
         for row in matches:
             rec = dict(zip(cols, row))
             ts = rec.get("_ts") or rec.get("timestamp") or ""
+            # the key takes the line's own text out; first and last are UTC
+            when = rec.get("_utc") or (ts if table in ("file", "network") else "")
             source = rec.get("_src") or table
             if table in ("file", "network"):
                 # state, not events: one row per rule and source, with how many
@@ -527,17 +553,14 @@ def run(ctx) -> None:
             summary = (summary or "")[:300]
             d = detections.get(key)
             if d is None:
-                detections[key] = [r.level, r.title, source, r.tags, ts, ts, 1, summary,
+                detections[key] = [r.level, r.title, source, r.tags, when, when, 1, summary,
                                    r.rule_id]
-            elif table in ("process", "file", "network"):
-                # rows come user by user, then by PID (or path): not in time
-                # order, so first and last are the earliest and latest
-                if ts:
-                    d[4] = min(d[4], ts) if d[4] else ts
-                    d[5] = max(d[5], ts) if d[5] else ts
-                d[6] += 1
             else:
-                d[5] = ts or d[5]
+                # rows come file by file (newest rotation first), user by user,
+                # PID by PID: first and last are the earliest and latest
+                if when:
+                    d[4] = min(d[4], when) if d[4] else when
+                    d[5] = max(d[5], when) if d[5] else when
                 d[6] += 1
 
     rules = load_rules(Path(ctx.assets) / CUSTOM_SIGMA, Path(ctx.assets) / DISK_LINUX_DIR)
@@ -568,5 +591,5 @@ def run(ctx) -> None:
     _order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "informational": 4}
     rows = sorted(detections.values(), key=lambda d: _order.get(d[0], 9))
     write_csv(ctx.out, "alert_log_sigma.csv",
-              ["level", "rule", "source", "mitre", "first_seen", "last_seen", "count",
+              ["level", "rule", "source", "mitre", "first_seen_utc", "last_seen_utc", "count",
                "match", "rule_id"], rows)

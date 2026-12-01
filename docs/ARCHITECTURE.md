@@ -514,7 +514,9 @@ guess the zone (no concrete TZ in the header — `art_machine_info.timezone` res
   tz=timezone.utc)`), or for the syslog-derived columns below converted from the
   as-logged time with the host's zone: `art_logins.timestamp_utc` (its wtmp and btmp rows,
   its lastlog rows, and since v0.7.172 its last/lastb rows -- see `_local`),
-  `art_packages.install_time_utc`, `art_shell_history.timestamp_utc` (bash's HISTTIMEFORMAT `#<epoch>` / zsh's `: <epoch>:` prefix,
+  `alert_log_sigma.{first,last}_seen_utc` (AE-125: an auditd epoch, and a syslog line or
+  `ps` start through the host's zone as below, empty without one; the earliest and
+  latest match), `art_packages.install_time_utc`, `art_shell_history.timestamp_utc` (bash's HISTTIMEFORMAT `#<epoch>` / zsh's `: <epoch>:` prefix,
   empty where the shell recorded none), `art_log_auth.timestamp_utc`, `art_log_cron.timestamp_utc` and
   `art_log_sudo.timestamp_utc` (v0.7.147, `handlers/_syslogtime.py`: the as-logged syslog
   time with its year recovered -- the dateext rotation day, else the acquisition
@@ -548,10 +550,7 @@ guess the zone (no concrete TZ in the header — `art_machine_info.timezone` res
   web columns `alert_web.{first_seen,last_seen}`;
   `art_log_auth.timestamp` and `art_log_cron.timestamp` (syslog local **or** RFC3339 with
   offset — as-logged, and classic syslog carries no year either),
-  `alert_log_sigma.{first_seen,last_seen}` (the first and last matched auditd or syslog line as
-  logged; for a match on shell-history commands or `ps` processes, the earliest and latest time,
-  `ps`'s start time written as sortable local time; for the file and network rules, v0.7.208,
-  the earliest and latest bodyfile birth (else modification) time or socket time, UTC). `art_machine_info.boot_time` stays as-is: it is
+  `art_machine_info.boot_time` stays as-is: it is
   a key/value row sitting next to the `timezone` field, and its JSON key is a
   `core/report.py` contract.
 
@@ -573,7 +572,8 @@ each hit appears in one of the three lists above.
 
 The same sweep over the `win_*` handlers gives:
 
-- `_utc` — `art_browser_history.last_visit_utc`, `art_browser_downloads.{start,end}_utc`
+- `_utc` — `alert_win_sigma.{first,last}_seen_utc` (AE-125: every source's time in UTC,
+  the earliest and latest match), `art_browser_history.last_visit_utc`, `art_browser_downloads.{start,end}_utc`
   (WebKit/PRTime epochs), `art_win_timeline.{start,end,last_modified}_utc` (Unix epoch),
   `art_wer.timestamp_utc` and `art_wmi_ccm_rua.{timestamp1,timestamp2}_utc` (FILETIME,
   whose 1601 epoch is UTC), `art_wmi_ccm_rua.last_used_time_utc` (CIM_DATETIME — its
@@ -1201,8 +1201,8 @@ Sigma over the engine's own Windows tables (`core/sigma_wincat.py` +
 program, a file, a registry value or a connection, evaluated over what the other
 parsers already wrote. NOT over EVTX (hayabusa does that, `alert_hayabusa`) and NOT
 over memory (`alert_mem_sigma`). One row per (rule, source), with the same header as
-`alert_log_sigma`: level, rule, source, mitre, first_seen, last_seen, count, match,
-rule_id.
+`alert_log_sigma`: level, rule, source, mitre, first_seen_utc, last_seen_utc, count,
+match, rule_id.
 
 | source | table | Sigma category | fields |
 |---|---|---|---|
@@ -2074,7 +2074,8 @@ and, since v0.7.166, its process_creation rules over what the host ran:
   (context, not alerts: 95 of 167 new rows on a four-host UAC case, every `rm` a "File
   Deletion"); keyword and auditd-record rules never see a typed command. A match
   is one row per rule, source and text: a command typed and the same one seen
-  running are two facts, their times on different bases (UTC vs `ps` local).
+  running are two facts (both timed in UTC since AE-125, `ps`'s start through the
+  host's zone).
 
 - `core/sigma_engine.load_rules()` compiles every rule to a SQLite query with
   `pysigma` + `pysigma-backend-sqlite` (cached). Rules route by logsource:
@@ -2099,7 +2100,9 @@ and, since v0.7.166, its process_creation rules over what the host ran:
   newest line backwards, so more archive buys no more window, only more
   decompression. Lifting it needs a time window, not a wider pattern) into
   in-memory SQLite, runs each rule, writes `alert_log_sigma.csv` (level-sorted;
-  one row per rule, source and distinct text, with `count` and the first and last match, `first_seen` / `last_seen`;
+  one row per rule, source and distinct text, with `count` and the earliest and latest match in UTC, `first_seen_utc` / `last_seen_utc`
+  (AE-125: an auditd epoch, a syslog line or `ps` time through the host's zone -- empty
+  where none is found -- and history, bodyfile and socket times as they are);
   since v0.7.208 the file_event rules also run over `art_bodyfile` (`TargetFilename`, regular
   files and links, in gated batches) and the network_connection rules over `art_process_network`
   (`Initiated` as alert_win_sigma's, ports as integers, no `DestinationHostname`), one row per

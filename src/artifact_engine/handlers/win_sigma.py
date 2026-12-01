@@ -84,7 +84,7 @@ from artifact_engine.handlers.win_systeminfo import _open
 # Where `aeng update` mirrors the fork's `rules/windows/` (core/downloader.py).
 DISK_SIGMA = "sigma_disk"
 
-_HEADER = ["level", "rule", "source", "mitre", "first_seen", "last_seen", "count",
+_HEADER = ["level", "rule", "source", "mitre", "first_seen_utc", "last_seen_utc", "count",
            "match", "rule_id"]
 
 # Rows held before they are run through the rules (bounded memory on a big $MFT).

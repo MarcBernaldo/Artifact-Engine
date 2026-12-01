@@ -41,7 +41,7 @@ def test_a_command_in_a_shell_history_fires_its_process_creation_rule(tmp_path):
     _history(tmp_path, "#1700000000\ncd /tmp && shred -u /var/log/auth.log\nls\n")
     rows = [r for r in _run(tmp_path) if r["rule_id"] == CLEAR_LOGS]
     # the chained command is the one that matched, with its source and time
-    assert [(r["source"], r["match"], r["first_seen"]) for r in rows] == [
+    assert [(r["source"], r["match"], r["first_seen_utc"]) for r in rows] == [
         ("shell_history", "shred -u /var/log/auth.log", "2023-11-14 22:13:20")]
 
 
@@ -52,11 +52,25 @@ def test_a_process_ps_captured_fires_it_too(tmp_path):
         "  PID USER     STARTED                  COMMAND\n"
         "  412 root     Tue Nov 14 22:13:20 2023 /usr/bin/rm -rf /var/log/journal\n",
         encoding="utf-8")
+    (tmp_path / "[root]" / "etc").mkdir(parents=True)
+    (tmp_path / "[root]" / "etc" / "timezone").write_text("Europe/Madrid\n", encoding="utf-8")
+    rows = [r for r in _run(tmp_path) if r["rule_id"] == CLEAR_LOGS]
+    # ps's start time is the host's local time: UTC through its zone (AE-125)
+    assert [(r["source"], r["match"], r["first_seen_utc"]) for r in rows] == [
+        ("processes", "/usr/bin/rm -rf /var/log/journal", "2023-11-14 21:13:20")]
+
+
+def test_a_ps_time_with_no_zone_to_read_it_by_is_left_empty(tmp_path):
+    """A local time with no zone is not written as if it were UTC."""
+    lr = tmp_path / "live_response" / "process"
+    lr.mkdir(parents=True)
+    (lr / "ps_-axo_pid_user_lstart_args.txt").write_text(
+        "  PID USER     STARTED                  COMMAND\n"
+        "  412 root     Tue Nov 14 22:13:20 2023 /usr/bin/rm -rf /var/log/journal\n",
+        encoding="utf-8")
     (tmp_path / "[root]").mkdir()
     rows = [r for r in _run(tmp_path) if r["rule_id"] == CLEAR_LOGS]
-    # ps's start time, in the host's local time, written so it sorts
-    assert [(r["source"], r["match"], r["first_seen"]) for r in rows] == [
-        ("processes", "/usr/bin/rm -rf /var/log/journal", "2023-11-14 22:13:20")]
+    assert [(r["source"], r["first_seen_utc"]) for r in rows] == [("processes", "")]
 
 
 def test_only_process_creation_rules_read_the_commands(tmp_path):
@@ -114,7 +128,7 @@ def test_first_and_last_are_the_earliest_and_latest_time(tmp_path):
     _history(tmp_path, "shred -u /var/log/auth.log\n#1700000000\nshred -u /var/log/auth.log\n",
              home="root")
     [row] = [r for r in _run(tmp_path) if r["rule_id"] == CLEAR_LOGS]
-    assert (row["first_seen"], row["last_seen"], row["count"]) == (
+    assert (row["first_seen_utc"], row["last_seen_utc"], row["count"]) == (
         "2023-11-14 22:13:20", "2023-11-15 22:13:20", "3")
 
 

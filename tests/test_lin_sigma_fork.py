@@ -100,7 +100,7 @@ def test_a_file_rule_fires_on_the_bodyfile_once_per_rule_with_its_count(tmp_path
     (r,) = [r for r in rows if r["rule"] == "Sudoers Drop"]
     # three files (a directory is not one), the birth time when there is one
     assert r["source"] == "bodyfile" and r["count"] == "3"
-    assert (r["first_seen"], r["last_seen"]) == ("2026-01-02 03:04:05", "2026-01-04 00:00:00")
+    assert (r["first_seen_utc"], r["last_seen_utc"]) == ("2026-01-02 03:04:05", "2026-01-04 00:00:00")
     assert r["match"] == "/etc/sudoers.d/jdoe"
     # a link is its own path, not the "path -> target" the bodyfile writes
     assert [r for r in rows if r["rule"] == "Ends In X"] == []
@@ -112,7 +112,7 @@ def test_the_file_rules_read_the_bodyfile_in_batches(tmp_path, fork, monkeypatch
                           f"2026-01-0{i} 00:00:00", "", ""] for i in range(1, 6)])
     (r,) = [r for r in _run(tmp_path, fork) if r["rule"] == "Sudoers Drop"]
     assert r["count"] == "5"
-    assert (r["first_seen"], r["last_seen"]) == ("2026-01-01 00:00:00", "2026-01-05 00:00:00")
+    assert (r["first_seen_utc"], r["last_seen_utc"]) == ("2026-01-01 00:00:00", "2026-01-05 00:00:00")
 
 
 _NET = ["pid", "process", "path", "command_line", "user", "start_utc", "proto", "state",
@@ -134,7 +134,7 @@ def test_a_network_rule_fires_on_an_outbound_socket_only(tmp_path, fork):
     (r,) = [r for r in _run(tmp_path, fork) if r["rule"] == "Callback Port"]
     assert r["source"] == "network" and r["count"] == "1"
     assert r["match"] == "Image=/usr/bin/bash DestinationIp=203.0.113.7 DestinationPort=4444"
-    assert r["first_seen"] == "2026-01-01 10:00:00"
+    assert r["first_seen_utc"] == "2026-01-01 10:00:00"
 
 
 def test_the_fork_is_read_less_its_not_adaptable_else_the_bundled_copy(tmp_path):

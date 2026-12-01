@@ -21,7 +21,7 @@ from artifact_engine.core.sigma_windows import load_process_rules
 from artifact_engine.handlers import win_sigma as W
 from artifact_engine.registry import load_parsers
 
-_HEADER = ["level", "rule", "source", "mitre", "first_seen", "last_seen", "count", "match",
+_HEADER = ["level", "rule", "source", "mitre", "first_seen_utc", "last_seen_utc", "count", "match",
            "rule_id"]
 _REG = ["HiveType", "HivePath", "KeyPath", "ValueName", "ValueType", "ValueData",
         "LastWriteTimestamp"]
@@ -156,7 +156,7 @@ def test_prefetch_image_is_the_loaded_path_with_the_drive(tmp_path):
     (r,) = _by(_run(tmp_path), "Evil Image")
     assert r["source"] == "prefetch" and r["level"] == "high" and r["count"] == "1"
     assert r["match"] == "Image=C:\\USERS\\JDOE\\TOOLS\\EVIL.EXE"
-    assert r["first_seen"] == r["last_seen"] == "2026-01-09 08:00:00"
+    assert r["first_seen_utc"] == r["last_seen_utc"] == "2026-01-09 08:00:00"
     assert r["rule_id"] == _id("Evil Image") and r["mitre"] == "t1059"
 
 
@@ -192,7 +192,7 @@ def test_amcache_and_shimcache_rows_match_with_their_own_source(tmp_path):
     assert h["source"] == "amcache" and h["level"] == "critical"
     assert h["match"] == "Image=C:\\Users\\jdoe\\evil.exe"
     shim = next(r for r in _by(rows, "Evil Image") if r["source"] == "shimcache")
-    assert shim["first_seen"] == "2026-01-06 11:00:00"
+    assert shim["first_seen_utc"] == "2026-01-06 11:00:00"
 
 
 def _stock_rows(tmp_path):
@@ -252,7 +252,7 @@ def test_live_response_processes_carry_their_parent(tmp_path):
         "\n".join(json.dumps(x) for x in lines), encoding="utf-8")
     rows = _run(tmp_path)
     (e,) = _by(rows, "Evil Image")
-    assert e["source"] == "liveresponse" and e["first_seen"] == "2026-01-10 07:01:00"
+    assert e["source"] == "liveresponse" and e["first_seen_utc"] == "2026-01-10 07:01:00"
     assert e["match"] == "Image=C:\\Tools\\evil.exe CommandLine=evil.exe -x"
     (p,) = _by(rows, "Evil Parent")                # only the child names it as its parent
     assert p["match"].startswith("Image=C:\\Tools\\evil.exe")
@@ -269,7 +269,7 @@ def test_mft_path_gets_the_drive_and_directories_and_deleted_rows_are_ignored(tm
     (r,) = _by(_run(tmp_path), "Evil File")
     assert r["source"] == "mft" and r["count"] == "1"
     assert r["match"] == "TargetFilename=C:\\Users\\jdoe\\evil.txt"
-    assert r["first_seen"] == "2026-01-02 03:04:05"
+    assert r["first_seen_utc"] == "2026-01-02 03:04:05"
 
 
 def test_the_collectors_copy_and_winsxs_are_not_evidence(tmp_path):
@@ -349,7 +349,7 @@ def test_usn_create_is_file_event_and_delete_is_file_delete(tmp_path):
     # not read (a bare name would trip every "outside the usual folder" rule)
     (d,) = _by(rows, "Gone File")
     assert d["source"] == "usn" and d["count"] == "1"
-    assert d["first_seen"] == d["last_seen"] == "2026-01-03 00:02:00"
+    assert d["first_seen_utc"] == d["last_seen_utc"] == "2026-01-03 00:02:00"
 
 
 def test_registry_target_object_is_normalised(tmp_path):
@@ -370,7 +370,7 @@ def test_registry_target_object_is_normalised(tmp_path):
     (u,) = _by(rows, "Evil Run")
     assert u["match"].startswith(
         "TargetObject=HKU\\USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Updater")
-    assert u["first_seen"] == "2026-01-05 10:00:00"
+    assert u["first_seen_utc"] == "2026-01-05 10:00:00"
 
 
 def test_a_rule_known_to_fire_on_every_hive_is_not_run_over_registry_state(tmp_path):
@@ -432,7 +432,7 @@ def test_network_initiated_follows_listening_ports(tmp_path):
     assert o["match"] == "Image=C:\\Tools\\evil.exe DestinationIp=10.0.0.5 DestinationPort=443"
     (i,) = _by(rows, "Evil In")
     assert i["match"].startswith("Image=C:\\Tools\\svc.exe")
-    assert i["first_seen"] == "2026-01-07 02:00:00"
+    assert i["first_seen_utc"] == "2026-01-07 02:00:00"
 
 
 def test_a_port_rule_matches_the_port_as_a_number(tmp_path):
@@ -534,7 +534,7 @@ def test_two_matching_rows_are_one_row_with_count_and_span(tmp_path):
         ["EVIL.EXE", "1", "2026-01-08 06:00:00", _LOADED]])
     (r,) = _by(_run(tmp_path), "Evil Image")
     assert r["count"] == "3"
-    assert r["first_seen"] == "2026-01-07 06:00:00" and r["last_seen"] == "2026-01-09 08:00:00"
+    assert r["first_seen_utc"] == "2026-01-07 06:00:00" and r["last_seen_utc"] == "2026-01-09 08:00:00"
     assert r["match"] == "Image=C:\\USERS\\JDOE\\TOOLS\\EVIL.EXE"       # the first row's
 
 
@@ -546,7 +546,7 @@ def test_header_is_the_linux_sigma_header_and_no_input_skips(tmp_path):
         assert next(csv.reader(fh)) == _HEADER == W._HEADER
     from artifact_engine.handlers import lin_sigma
     src = Path(lin_sigma.__file__).read_text(encoding="utf-8")
-    assert '["level", "rule", "source", "mitre", "first_seen", "last_seen", "count",' in src
+    assert '["level", "rule", "source", "mitre", "first_seen_utc", "last_seen_utc", "count",' in src
     with pytest.raises(HandlerSkip):
         W.run(_ctx(tmp_path / "other", assets=_assets(tmp_path / "other")))
 
@@ -739,7 +739,7 @@ def test_every_hive_value_is_read_without_a_registry_table(tmp_path, monkeypatch
     (u,) = _by(rows, "Evil Run")
     assert u["match"] == ("TargetObject=HKU\\USER\\Software\\Microsoft\\Windows\\CurrentVersion"
                           "\\Run\\Updater Details=C:\\Users\\jdoe\\evil.exe")
-    assert u["first_seen"] == "2026-01-07 09:30:00"       # the key's last write
+    assert u["first_seen_utc"] == "2026-01-07 09:30:00"       # the key's last write
     (d,) = _by(rows, "Debug Enabled")                      # a DWORD as Sysmon writes it
     assert d["match"].endswith("Details=DWORD (0x00000001)")
 
@@ -1006,14 +1006,14 @@ def test_the_run_dialog_the_autostarts_and_the_jump_lists_run_as_processes(tmp_p
         [r"C:\Users\jdoe\evil.exe", "", "--task", ""]])
     rows = _run(tmp_path)
     (c,) = _by(rows, "Certutil Download")
-    assert c["source"] == "run_mru" and c["first_seen"] == "2026-01-09 10:00:00"
+    assert c["source"] == "run_mru" and c["first_seen_utc"] == "2026-01-09 10:00:00"
     assert _by(rows, "From Explorer")              # Win+R runs under Explorer
     assert _by(rows, "Run Dialog")[0]["count"] == "3"     # the three commands, no place
     assert _by(rows, "Snap-in")                   # an .msc runs in mmc.exe
     # a Run value is a command; an AppInit DLL and a custom jump list task are not
     assert [(r["source"], r["count"]) for r in _by(rows, "Evil Image")] == [("autostart", "1")]
     (j,) = _by(rows, "Rdp Out")
-    assert j["source"] == "jumplist" and j["first_seen"] == "2026-01-10 08:00:00"
+    assert j["source"] == "jumplist" and j["first_seen_utc"] == "2026-01-10 08:00:00"
 
 
 def test_a_connection_carries_its_processs_command_line(tmp_path):
