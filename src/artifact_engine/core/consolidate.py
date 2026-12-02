@@ -37,6 +37,7 @@ import pandas as pd
 from artifact_engine import __version__
 from artifact_engine.core import dbnav, runner, tableload
 from artifact_engine.core.detector import Machine
+from artifact_engine.core.sqlite_ro import ident as _q
 from artifact_engine.logging_setup import get_logger
 
 if TYPE_CHECKING:
@@ -529,73 +530,22 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
     xlsx_path = machine.out_base.with_name(machine.out_base.name + ".xlsx")
     used: set[str] = set()
     db_written = 0
-    xlsx_written = 0
-
-    conn: sqlite3.Connection | None = None
-    scratch: Path | None = None
     if records is None:
         records = []
     rels = {f: f"{machine.name}/{f.relative_to(machine.path).as_posix()}"
             for f in csv_candidates + json_candidates}
     keep = {f: incr.kept([rels[f]]) if incr is not None else None
             for f in csv_candidates + json_candidates}
-    if emit_db and incr is not None:
-        # Incremental (AE-129): the tables of unchanged inputs stay where they are.
-        conn = sqlite3.connect(db_path)
-    elif emit_db:
-        # Rebuild from scratch so re-consolidation can't leave stale tables behind.
-        try:
-            db_path.unlink(missing_ok=True)
-        except OSError as e:  # e.g. the .db is open in a viewer
-            log.warning(f"[!] {db_path.name} is locked (open elsewhere?); not rebuilt: {e}")
-            not_built.append(f"{db_path.name}: locked, not rebuilt ({e})")
-            if not emit_xlsx:
-                return not_built    # nothing else to produce
-        else:
-            conn = sqlite3.connect(db_path)
-    if conn is None:
-        # Every sheet is read out of a table, so an .xlsx-only build loads its
-        # tables into a scratch database -- the merged path's way, now everyone's.
-        scratch = db_path.with_name(f".{db_path.stem}.aeng-merge.db")
-        try:
-            scratch.unlink(missing_ok=True)
-            conn = sqlite3.connect(scratch)
-        except (OSError, sqlite3.Error) as e:
-            log.warning(f"[!] {machine.name}: no scratch database for the .xlsx: {e}")
-            not_built.append(f"{xlsx_path.name}: no scratch database to build it in ({e})")
-            return not_built
-    conn.executescript(_PRAGMA_FAST)
-    stage = _stage_path(db_path)
-    tableload.attach_stage(conn, stage)
+    out = _open_outputs(db_path, xlsx_path, db_path.with_name(f".{db_path.stem}.aeng-merge.db"),
+                        emit_db, emit_xlsx, incr, _PRAGMA_FAST, not_built, machine.name)
+    if out is None:
+        return not_built
+    conn = out.conn
     part_dir = _part_dir(machine)
-    # constant_memory: xlsxwriter flushes each row as it is written, so a big sheet
-    # (e.g. MFT) never holds the whole workbook in RAM.
-    # The workbook is opened here, before any table is read. If last run's .xlsx is
-    # open in Excel that raises, and letting it escape would abandon the .db half
-    # built (connection open, no tables, file left on disk looking valid) -- so it
-    # degrades to .db-only, the same way a locked .db degrades to .xlsx-only above.
-    xls = None
-    if emit_xlsx:
-        try:
-            xls = pd.ExcelWriter(xlsx_path, engine="xlsxwriter",
-                                 engine_kwargs={"options": {"constant_memory": True}})
-        except OSError as e:
-            log.warning(f"[!] {xlsx_path.name} is locked (open in Excel?); "
-                        f"writing the .db only: {e}")
-            not_built.append(f"{xlsx_path.name}: locked, not written ({e})")
-            if scratch is not None:
-                tableload.detach_stage(conn, stage)
-                conn.close()
-                scratch.unlink(missing_ok=True)
-                return not_built    # neither output can be produced
 
     def _sheet(name: str) -> None:
-        """The table's sheet, read back out of it, when it fits Excel."""
-        nonlocal xlsx_written
-        if xls is not None and _sheet_from_table(conn, xls, name):
-            xlsx_written += 1
-            if on_step:        # xlsx-pass tick (once per sheet that fits)
-                on_step()
+        if out.sheet(name) and on_step:    # xlsx-pass tick (once per sheet that fits)
+            on_step()
 
     parts = None
     try:
@@ -659,27 +609,14 @@ def build(machine: Machine, on_step: Callable[[], None] | None = None,
             db_written += 1
             records.append({"name": name, "inputs": [rels[jf]], "dropped": 0})
             _sheet(name)
-        if scratch is None and db_written:
-            tableload.detach_stage(conn, stage)
+        if out.scratch is None and db_written:
+            tableload.detach_stage(conn, out.stage)
             dbnav.finish(conn, indexes=db_indexes)
     finally:
-        tableload.detach_stage(conn, stage)
-        conn.close()
-        if xls is not None:
-            try:
-                xls.close()    # ExcelWriter with no sheets still needs a clean close
-            except Exception:  # noqa: BLE001
-                pass
-            if not xlsx_written:
-                xlsx_path.unlink(missing_ok=True)   # don't leave an empty .xlsx
-        if scratch is not None:
-            scratch.unlink(missing_ok=True)
         if parts is not None:
             parts.close()
         shutil.rmtree(part_dir, ignore_errors=True)
-
-    if scratch is None and db_written == 0:
-        db_path.unlink(missing_ok=True)
+        _close_outputs(out, db_written)
     return not_built
 
 
@@ -887,10 +824,6 @@ def write_stale_list(paths: list[Path], root: Path) -> Path | None:
     dest.write_text("".join(f"{p}\n" for p in paths), encoding="utf-8")
     return dest
 
-
-def _q(name: str) -> str:
-    """A SQLite identifier, quoted."""
-    return '"' + str(name).replace('"', '""') + '"'
 
 
 def _volumes_col(cols: list[str]) -> str:
@@ -1219,6 +1152,102 @@ def _sheet_from_table(conn: sqlite3.Connection, xls, name: str) -> bool:
         return False
 
 
+@dataclass
+class _Out:
+    """What a build writes into: the connection its tables go through, and the
+    workbook its sheets are read back into."""
+    conn: sqlite3.Connection
+    db_path: Path
+    xlsx_path: Path
+    scratch: Path | None            # the database the tables go to when there is no .db
+    stage: Path
+    xls: object | None
+    sheets: int = 0
+
+    def sheet(self, name: str) -> bool:
+        """The table's sheet, read back out of it, when it fits Excel."""
+        if self.xls is None or not _sheet_from_table(self.conn, self.xls, name):
+            return False
+        self.sheets += 1
+        return True
+
+
+def _open_outputs(db_path: Path, xlsx_path: Path, scratch_path: Path,
+                  emit_db: bool, emit_xlsx: bool, incr: _Incr | None, pragma: str,
+                  not_built: list[str], who: str) -> _Out | None:
+    """Open what a build (one machine, or a merged host) writes into.
+
+    A locked `.db` degrades to the `.xlsx` and a locked `.xlsx` to the `.db`, each
+    said in `not_built`; None when neither can be produced. Without a `.db` the
+    tables go to a scratch database, removed by `_close_outputs`: every sheet is
+    read back out of a table, and a merge IS a SQL GROUP BY."""
+    conn: sqlite3.Connection | None = None
+    scratch: Path | None = None
+    if emit_db and incr is not None:
+        # Incremental (AE-129): the tables of unchanged inputs stay where they are.
+        conn = sqlite3.connect(db_path)
+    elif emit_db:
+        # Rebuilt from scratch, so re-consolidation can't leave stale tables behind.
+        try:
+            db_path.unlink(missing_ok=True)
+        except OSError as e:  # e.g. the .db is open in a viewer
+            log.warning(f"[!] {db_path.name} is locked (open elsewhere?); not rebuilt: {e}")
+            not_built.append(f"{db_path.name}: locked, not rebuilt ({e})")
+        else:
+            conn = sqlite3.connect(db_path)
+    if conn is None:
+        if not emit_xlsx:
+            return None             # nothing else to produce
+        scratch = scratch_path
+        try:
+            scratch.unlink(missing_ok=True)
+            conn = sqlite3.connect(scratch)
+        except (OSError, sqlite3.Error) as e:
+            log.warning(f"[!] {who}: no scratch database for the .xlsx: {e}")
+            not_built.append(f"{xlsx_path.name}: no scratch database to build it in ({e})")
+            return None
+    conn.executescript(pragma)
+    stage = _stage_path(db_path)
+    tableload.attach_stage(conn, stage)
+    # constant_memory: xlsxwriter flushes each row as it is written, so a big sheet
+    # (e.g. MFT) never holds the whole workbook in RAM. Opened before any table is
+    # read: last run's .xlsx open in Excel raises here, and the build degrades to
+    # the .db rather than abandoning it half built.
+    xls = None
+    if emit_xlsx:
+        try:
+            xls = pd.ExcelWriter(xlsx_path, engine="xlsxwriter",
+                                 engine_kwargs={"options": {"constant_memory": True}})
+        except OSError as e:
+            log.warning(f"[!] {xlsx_path.name} is locked (open in Excel?); "
+                        f"writing the .db only: {e}")
+            not_built.append(f"{xlsx_path.name}: locked, not written ({e})")
+            if scratch is not None:     # the scratch db existed only for the .xlsx
+                tableload.detach_stage(conn, stage)
+                conn.close()
+                scratch.unlink(missing_ok=True)
+                return None
+    return _Out(conn, db_path, xlsx_path, scratch, stage, xls)
+
+
+def _close_outputs(out: _Out, written: int) -> None:
+    """Close what `_open_outputs` opened; remove an output that holds nothing and
+    the scratch database."""
+    tableload.detach_stage(out.conn, out.stage)
+    out.conn.close()
+    if out.xls is not None:
+        try:
+            out.xls.close()    # an ExcelWriter with no sheets still needs a clean close
+        except Exception:  # noqa: BLE001
+            pass
+        if not out.sheets:
+            out.xlsx_path.unlink(missing_ok=True)   # don't leave an empty .xlsx
+    if out.scratch is not None:
+        out.scratch.unlink(missing_ok=True)
+    elif not written:
+        out.db_path.unlink(missing_ok=True)
+
+
 def _empty_stats(unit: Unit) -> dict:
     return {"merged": unit.merged, "volumes": list(unit.labels),
             "artifacts": {}, "rows": {}, "unique": {}, "total_rows": 0,
@@ -1243,10 +1272,6 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
         return stats
     roots = {label: m.path for label, m in zip(unit.labels, unit.members)}
 
-    db_path = unit.output(".db")
-    xlsx_path = unit.output(".xlsx")
-    tmp_db: Path | None = None
-    conn: sqlite3.Connection | None = None
     if records is None:
         records = []
     member = dict(zip(unit.labels, unit.members))
@@ -1254,54 +1279,15 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
     rels = {k: sorted(f"{member[lb].name}/{p.relative_to(member[lb].path).as_posix()}"
                       for lb, p in groups[k]) for k in keys}
     keep = {k: incr.kept(rels[k]) if incr is not None else None for k in keys}
-    if emit_db and incr is not None:
-        # Incremental (AE-129): the tables of unchanged artifacts stay where they are.
-        conn = sqlite3.connect(db_path)
-    elif emit_db:
-        try:
-            db_path.unlink(missing_ok=True)     # rebuilt from scratch, no stale tables
-        except OSError as e:
-            log.warning(f"[!] {db_path.name} is locked (open elsewhere?); not rebuilt: {e}")
-            stats["not_built"].append(f"{db_path.name}: locked, not rebuilt ({e})")
-            if not emit_xlsx:
-                return stats
-        else:
-            conn = sqlite3.connect(db_path)
-    if conn is None:
-        if not emit_xlsx:
-            return stats
-        # The deduplication IS a SQL GROUP BY, so an .xlsx-only merge still needs a
-        # database to do it in -- a scratch one, removed on the way out.
-        tmp_db = unit.path / f".{unit.name}.aeng-merge.db"
-        try:
-            tmp_db.unlink(missing_ok=True)
-            conn = sqlite3.connect(tmp_db)
-        except (OSError, sqlite3.Error) as e:
-            log.warning(f"[!] {unit.name}: cannot merge without a scratch database: {e}")
-            stats["not_built"].append(f"{xlsx_path.name}: no scratch database to "
-                                      f"merge in ({e})")
-            return stats
-    conn.executescript(_PRAGMA_MERGE)
-    stage = _stage_path(db_path)
-    tableload.attach_stage(conn, stage)
-
-    xls = None
-    if emit_xlsx:
-        try:
-            xls = pd.ExcelWriter(xlsx_path, engine="xlsxwriter",
-                                 engine_kwargs={"options": {"constant_memory": True}})
-        except OSError as e:
-            log.warning(f"[!] {xlsx_path.name} is locked (open in Excel?); "
-                        f"writing the .db only: {e}")
-            stats["not_built"].append(f"{xlsx_path.name}: locked, not written ({e})")
-            if tmp_db is not None:          # the scratch db existed only for the .xlsx
-                tableload.detach_stage(conn, stage)
-                conn.close()
-                tmp_db.unlink(missing_ok=True)
-                return stats
+    out = _open_outputs(unit.output(".db"), unit.output(".xlsx"),
+                        unit.path / f".{unit.name}.aeng-merge.db",
+                        emit_db, emit_xlsx, incr, _PRAGMA_MERGE, stats["not_built"], unit.name)
+    if out is None:
+        return stats
+    conn = out.conn
 
     used: set[str] = set()
-    db_written = xlsx_written = 0
+    db_written = 0
     parts = None
     try:
         if incr is not None:
@@ -1360,19 +1346,13 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
             for label, n in unique.items():
                 stats["unique"][label] = stats["unique"].get(label, 0) + n
             stats["merged_rows"] += merged_rows
-            if xls is not None:
-                # Every table only exists in the .db: its sheet is streamed back
-                # out of it.
-                try:
-                    if _sheet_from_table(conn, xls, name):
-                        xlsx_written += 1
-                except Exception as e:  # noqa: BLE001
-                    log.debug(f"excel: sheet {name}: {e}")
+            if out.xls is not None:
+                out.sheet(name)
                 if on_step:                 # xlsx-pass tick (once per sheet)
                     on_step()
     finally:
         stats["tables"] = db_written
-        tableload.detach_stage(conn, stage)
+        tableload.detach_stage(conn, out.stage)
         if parts is not None:
             parts.close()
         shutil.rmtree(_part_dir(unit.primary), ignore_errors=True)
@@ -1385,27 +1365,16 @@ def _build_merged(unit: Unit, on_step: Callable[[], None] | None,
             # what is actually left -- cheap here, since that is the small part.
             # Not on an incremental build: it would rewrite the whole .db to
             # save the pages of the few tables it reloaded.
-            if emit_db and tmp_db is None and db_written and incr is None:
+            if out.scratch is None and db_written and incr is None:
                 conn.execute("VACUUM")
         except sqlite3.Error as e:
             log.debug(f"merge: {unit.name}: {e}")
-        if emit_db and tmp_db is None and db_written:
+        if out.scratch is None and db_written:
             # After the VACUUM, which would otherwise rewrite every index too --
             # and whether or not it worked: a VACUUM that found no room costs
             # file size, not the indexes and the views.
             dbnav.finish(conn, indexes=db_indexes)
-        conn.close()
-        if xls is not None:
-            try:
-                xls.close()
-            except Exception:  # noqa: BLE001
-                pass
-            if not xlsx_written:
-                xlsx_path.unlink(missing_ok=True)
-        if tmp_db is not None:
-            tmp_db.unlink(missing_ok=True)
-        elif emit_db and db_written == 0:
-            db_path.unlink(missing_ok=True)
+        _close_outputs(out, db_written)
     return stats
 
 

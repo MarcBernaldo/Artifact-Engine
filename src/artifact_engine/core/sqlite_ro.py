@@ -30,6 +30,13 @@ def uri(path: Path | str) -> str:
     return p.as_uri() + "?mode=ro"
 
 
+def ident(name: str) -> str:
+    """A SQLite identifier, quoted. Table and column names come from whatever an
+    external tool called its CSV columns, so they carry spaces, dots and the
+    occasional quote."""
+    return '"' + str(name).replace('"', '""') + '"'
+
+
 def connect(path: Path | str, **kwargs) -> sqlite3.Connection:
     """`path` opened read-only: a write fails whatever the statement."""
     return sqlite3.connect(uri(path), uri=True, **kwargs)

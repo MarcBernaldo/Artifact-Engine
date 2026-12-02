@@ -51,6 +51,7 @@ from pathlib import Path
 from artifact_engine.core import hashing, memgrep, rawgrep, retired_outputs, sqlite_ro
 from artifact_engine.core import memory as memory_units
 from artifact_engine.core.memory import POINTER as MEMORY_POINTER
+from artifact_engine.core.sqlite_ro import ident as _q
 from artifact_engine.logging_setup import get_logger
 
 log = get_logger()
@@ -296,12 +297,6 @@ def _db_files(root: Path) -> list[Path]:
                 continue
     return sorted(found)
 
-
-def _q(name: str) -> str:
-    """A SQLite identifier, quoted. Table and column names here come from whatever
-    an external tool called its CSV columns, so they carry spaces, dots and the
-    occasional quote."""
-    return '"' + str(name).replace('"', '""') + '"'
 
 
 def _text_columns(conn: sqlite3.Connection, table: str) -> list[str]:

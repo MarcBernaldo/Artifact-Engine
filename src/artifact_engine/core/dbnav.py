@@ -25,6 +25,7 @@ from __future__ import annotations
 import sqlite3
 
 from artifact_engine.core import findings
+from artifact_engine.core.sqlite_ro import ident as _q
 from artifact_engine.logging_setup import get_logger
 
 log = get_logger()
@@ -93,9 +94,6 @@ _LOGON_TYPES = {2: "interactive", 3: "network", 4: "batch", 5: "service",
 _LOGON_EVENTS = {4624: ("logon", "ok"), 4625: ("failed logon", "failed"),
                  4648: ("explicit credentials", "ok")}
 
-
-def _q(name: str) -> str:
-    return '"' + str(name).replace('"', '""') + '"'
 
 
 def _lit(text: str) -> str:

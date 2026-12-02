@@ -46,6 +46,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from artifact_engine.core.sqlite_ro import ident as q
+
 ENCODINGS = ("utf-8-sig", "latin1")
 _INT = re.compile(r"(?:0|-?[1-9][0-9]*)\Z")
 _I64 = (-(2 ** 63), 2 ** 63 - 1)
@@ -232,11 +234,6 @@ def columns(path: Path, sep: str) -> list[str] | None:
             except csv.Error:
                 continue
     return None
-
-
-def q(name: str) -> str:
-    """A SQLite identifier, quoted."""
-    return '"' + str(name).replace('"', '""') + '"'
 
 
 def create(conn: sqlite3.Connection, name: str, columns: list[str], types: list[str],

@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from artifact_engine.core import sqlite_ro
+from artifact_engine.core.sqlite_ro import ident as _q
 from artifact_engine.logging_setup import get_logger
 
 log = get_logger()
@@ -157,9 +158,6 @@ class Findings:
     def tier(self, name: str) -> list[TableFindings]:
         return [t for t in self.tables if t.tier == name and t.flagged]
 
-
-def _q(name: str) -> str:
-    return '"' + str(name).replace('"', '""') + '"'
 
 
 def _norm(col: str) -> str:
