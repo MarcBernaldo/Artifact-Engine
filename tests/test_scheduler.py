@@ -191,7 +191,7 @@ def test_pool_workers_are_given_their_own_cancel_hook():
 
     from artifact_engine.core import scheduler
 
-    src = inspect.getsource(scheduler.run_all)
+    src = inspect.getsource(scheduler._Dispatch.__init__)
     assert "initializer=_worker_init" in src, \
         "the process pool was created without the worker's cancel hook"
 

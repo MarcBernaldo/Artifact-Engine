@@ -338,380 +338,419 @@ def write_manifests(results: list[tuple[Machine, list[runner.ParserRun]]]) -> No
         _write_manifest(machine, runs)
 
 
+class _Heartbeat:
+    """The tasks in flight, and a daemon thread that names the slow ones both live
+    (a footer under the bars) and on disk, so a hung or slow parser names itself
+    although run.json is only written once the pools have joined. Past
+    _STACK_DUMP_AFTER it also dumps the thread stacks: the log then holds the exact
+    file:line where a stuck handler sits."""
+
+    def __init__(self, progress: Progress):
+        self._progress = progress
+        self._pending: dict = {}           # future -> (task, submit time)
+        self._lock = threading.Lock()      # sampled from the thread, filled from the loop
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="aeng-heartbeat")
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def add(self, fut, t: _Task) -> None:
+        with self._lock:
+            self._pending[fut] = (t, time.monotonic())
+
+    def remove(self, fut) -> None:
+        with self._lock:
+            self._pending.pop(fut, None)
+
+    def in_flight(self, at_least: float = 0.0) -> list[tuple[float, _Task]]:
+        """(seconds running, task), longest first."""
+        now = time.monotonic()
+        with self._lock:
+            items = [(now - ts, t) for t, ts in self._pending.values() if now - ts >= at_least]
+        items.sort(key=lambda x: x[0], reverse=True)
+        return items
+
+    def _loop(self) -> None:
+        last_dump = 0.0
+        while not self._stop.wait(_HEARTBEAT_EVERY):
+            slow = self.in_flight(_SLOW_AFTER)
+            if not slow:
+                self._progress.set_note("")
+                continue
+            self._progress.set_note("slow: " + ", ".join(
+                f"{t.parser.id}@{t.machine.name} {int(e)}s" for e, t in slow[:3]))
+            _log_file_only("still running: " + "; ".join(
+                f"{t.parser.id} @{t.machine.name} {int(e)}s" for e, t in slow))
+            now = time.monotonic()
+            if slow[0][0] >= _STACK_DUMP_AFTER and now - last_dump >= _STACK_DUMP_AFTER:
+                _dump_stacks()
+                last_dump = now
+
+
+class _Pass:
+    """One parse pass over every machine: which tasks there are, which are already
+    done, and every machine's results. `run_all` is the order of its steps."""
+
+    def __init__(self, machines: list[Machine], parsers: list[ParserManifest],
+                 cfg: Config, force: bool):
+        self.machines = machines
+        self.parsers = parsers
+        self.cfg = cfg
+        self.force = force
+        self.by_id = {p.id: p for p in parsers}
+        # One digest per set of lists for the whole pass, not one per task (AE-111).
+        self.asset_memo: dict = {}
+        self.networks = tuple(cfg.internal_networks)
+        self.machine_runs: dict[int, list[runner.ParserRun]] = {i: [] for i in range(len(machines))}
+        self.totals: list[int] = []
+        self.done = [0] * len(machines)
+        # forced past their own marker: a dependency or a list they read changed
+        self.stale_keys: set[tuple] = set()
+        # cached on their own fingerprint, decided once their dependencies finish
+        self.pending_keys: set[tuple] = set()
+
+    def record_retired(self, left: list[tuple[int, str, str]]) -> None:
+        """A removed parser's table that could not be deleted is consolidated this
+        run: an error of that id on that machine, so the verdict says so."""
+        for i, pid, name in left:
+            vol = self.machines[i].volumes[0].name if self.machines[i].volumes else ""
+            self.machine_runs[i].append(runner.ParserRun(
+                pid, vol, "error", 0.0,
+                f"removed parser: could not delete {name} (open in another program?); "
+                "it is consolidated this run and retried next run"))
+
+    def plan(self) -> list[_Task]:
+        """Every (machine, volume, parser) task, each machine's in topological
+        order. Interleaved across machines, which is only the final tie-break of
+        the dispatch order (`_Dispatch._pump`)."""
+        per_machine: list[list[_Task]] = []
+        for i, m in enumerate(self.machines):
+            applicable = _topo_order(_applicable(m, self.parsers))
+            levels = _levels(applicable)
+            self.totals.append(len(applicable) * max(1, len(m.volumes)))
+            per_machine.append(
+                [_Task(i, m, vol, p, levels[p.id]) for vol in m.volumes for p in applicable])
+        return [t for group in zip_longest(*per_machine) for t in group if t is not None]
+
+    def start_bars(self) -> None:
+        """One bar per HOST, not per machine: its live volume, snapshots, a second
+        acquisition and its memory share a line. Counters stay per machine; `show`
+        sums a host's members onto its bar."""
+        self.groups = console_groups.group(self.machines)
+        self.line_of = {i: g for g, (_label, members) in enumerate(self.groups) for i in members}
+        self.progress = Progress([text for text, _ in self.groups],
+                                 [sum(self.totals[i] for i in members)
+                                  for _, members in self.groups],
+                                 noun="hosts")
+
+    def show(self, m_idx: int) -> None:
+        g = self.line_of[m_idx]
+        members = self.groups[g][1]
+        finished = all(self.done[i] >= self.totals[i] for i in members)
+        self.progress.update(g, done=sum(self.done[i] for i in members),
+                             status="done" if finished else None)
+
+    def account(self, t: _Task, run: runner.ParserRun) -> None:
+        self.machine_runs[t.m_idx].append(run)
+        self.done[t.m_idx] += 1
+
+    def triage(self, tasks: list[_Task]) -> tuple[list[_Task], int]:
+        """Account what needs no worker; (tasks to run, how many skipped missing).
+
+        A parser with a `.done` marker is cached without being dispatched, so a
+        re-run does not pay a worker to answer "already parsed". It is still not
+        cached when a parser it depends on runs again: its tables were built from
+        that one's old ones. "Runs again" means it wrote a new marker, known only
+        once it finishes -- a dependency that ends skipped or failed changed
+        nothing -- so such a task is `pending` and decided when it is released. A
+        dependency that re-ran in an EARLIER run counts by the same test. `tasks`
+        keeps each machine's topological order, so this carries down a chain."""
+        to_run: list[_Task] = []
+        rerun: set[tuple] = set()
+        missing = 0
+        for t in tasks:
+            here = (t.m_idx, str(t.volume.path))
+            key = (*here, t.parser.id)
+            out = _out_dir(t.machine, t.parser.category)
+            if _older_than_a_dependency(t, self.by_id):
+                self.stale_keys.add(key)
+            elif runner.is_cached(t.parser, out, self.force):
+                if not asset_state.unchanged(t.parser, out, self.cfg.assets_dir,
+                                             self.asset_memo, self.networks):
+                    # a list it reads was edited: run it, forced past its own marker
+                    self.stale_keys.add(key)
+                elif not any((*here, dep) in rerun for dep in t.parser.depends_on):
+                    self.account(t, runner.cached_run(t.parser, t.volume.name))
+                    continue
+                else:
+                    self.pending_keys.add(key)
+            if key not in self.pending_keys and _missing_requirement(t):
+                # Answered here, not by a worker (AE-111). Not in `rerun`: a skip
+                # writes no marker, so it changes nothing its dependents read. A
+                # pending task keeps the worker's order -- its own marker first.
+                self.account(t, _skipped_missing(t))
+                missing += 1
+                continue
+            to_run.append(t)
+            rerun.add(key)
+        return to_run, missing
+
+    def log_plan(self, tasks: list[_Task], to_run: list[_Task],
+                 missing: int) -> tuple[bool, int, int]:
+        """Size the pools and say what will run: (use_proc, proc_workers,
+        thread_workers). Python handlers are CPU-bound and go to a process pool
+        when there are enough of them to pay for spawning it; command parsers run
+        external tools on threads, where Ctrl+C reaches their processes."""
+        py = sum(1 for t in to_run if not t.parser.command)
+        cmd = len(to_run) - py
+        # A task skipped as missing is not cached: a first run of a case with none
+        # of a parser's input on it read "all N task(s) already parsed".
+        cached = len(tasks) - len(to_run) - missing
+        absent = f" | {missing} artifact missing" if missing else ""
+        pools = _plan_pools(py, cmd, self.cfg.max_workers, self.cfg.parse_processes)
+        _use_proc, proc_workers, thread_workers = pools
+        if to_run:
+            sizes = ([f"{proc_workers} proc"] if proc_workers else []) + \
+                    ([f"{thread_workers} thread"] if thread_workers else [])
+            log.info(f"    {len(to_run)} task(s) to run | {' + '.join(sizes)}"
+                     + (f" | {cached} cached" if cached else "") + absent)
+        elif not missing:
+            log.info(f"    all {len(tasks)} task(s) already parsed (use --force to re-run)")
+        else:
+            log.info(f"    nothing to run | {cached} cached{absent}")
+        return pools
+
+    def payload(self, t: _Task):
+        return (t.m_idx, t.parser, t.volume.path,
+                _out_dir(t.machine, t.parser.category),
+                self.cfg.tools_dir, self.cfg.assets_dir, t.machine.name, t.volume.name,
+                # A stale parser is forced: `run_parser` checks its own marker
+                # again and would answer "cached" without running it.
+                self.force or _key(t) in self.stale_keys,
+                # A tuple, not the list: this crosses into a process-pool worker.
+                self.networks)
+
+    def results(self, write: bool = True) -> list[tuple[Machine, list[runner.ParserRun]]]:
+        out = []
+        for i, m in enumerate(self.machines):
+            if write:
+                _write_manifest(m, self.machine_runs[i])
+            out.append((m, self.machine_runs[i]))
+        return out
+
+
+class _Dispatch:
+    """The pools, and the tasks waiting to enter them.
+
+    A task is ready as soon as ITS dependencies have finished, on its own machine;
+    a whole level waiting for the slowest task of that level on any machine held
+    every machine's dependents behind one long parser. Ready tasks wait HERE, not
+    in the pools' queues, and a pool is handed one only when it has a free worker:
+    heavy parsers first, then the lowest machine. Handed everything at once, the
+    pools ran first come first served and every machine finished at the very end;
+    this way each machine's outputs are ready as it finishes, and no long parser
+    starts late and stretches the tail."""
+
+    def __init__(self, p: _Pass, to_run: list[_Task], pools: tuple[bool, int, int]):
+        use_proc, proc_workers, thread_workers = pools
+        self.p = p
+        self.to_run = to_run
+        self.thread_ex = ThreadPoolExecutor(max_workers=thread_workers) if thread_workers else None
+        self.proc_ex = (ProcessPoolExecutor(max_workers=proc_workers, initializer=_worker_init)
+                        if use_proc else None)
+        self.hb = _Heartbeat(p.progress)
+        waiting_on = _dependencies(to_run)
+        self.unblocks: dict[tuple, list[_Task]] = {}
+        for t in to_run:
+            for dep in set(waiting_on[_key(t)]):
+                self.unblocks.setdefault(dep, []).append(t)
+        self.left = {_key(t): len(waiting_on[_key(t)]) for t in to_run}
+        self.futs: dict = {}
+        self.asset_states: dict[tuple, tuple] = {}
+        self.released: set[tuple] = set()
+        self.order = {_key(t): i for i, t in enumerate(to_run)}
+        self.by_key = {_key(t): t for t in to_run}
+        self.lanes = {"proc": self.proc_ex, "thread": self.thread_ex}
+        self.cap = {"proc": max(1, proc_workers), "thread": max(1, thread_workers)}
+        self.busy = {"proc": 0, "thread": 0}
+        self.ready: dict[str, list] = {"proc": [], "thread": []}
+
+    def run(self) -> None:
+        self.hb.start()
+        try:
+            for t in self.to_run:
+                if self.left[_key(t)] == 0:
+                    for cached in self._release(t):
+                        self._finished(cached)
+            self._pump()
+            while self.futs:
+                finished, _ = wait(list(self.futs), return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    self._collect(fut)
+                self._pump()
+        except BrokenProcessPool:
+            self._broken()
+        except KeyboardInterrupt:
+            self._interrupted()
+            raise
+        finally:
+            self.hb.stop()
+        self._shutdown(wait=True)
+        self.p.progress.set_note("")
+
+    def _lane(self, t: _Task) -> str:
+        return "proc" if (self.proc_ex and not t.parser.command) else "thread"
+
+    def _pump(self) -> None:
+        """Hand each pool its next tasks, while it has free workers."""
+        p = self.p
+        for lane, heap in self.ready.items():
+            while heap and self.busy[lane] < self.cap[lane]:
+                t = self.by_key[heapq.heappop(heap)[-1]]
+                # the state of the lists it reads as it starts, recorded when it
+                # ends: one edited while it runs is a change next time
+                out = _out_dir(t.machine, t.parser.category)
+                self.asset_states[_key(t)] = (
+                    asset_state.digest(t.parser, p.cfg.assets_dir, p.asset_memo, p.networks),
+                    asset_state.begin(out, t.parser.id))
+                fut = self.lanes[lane].submit(_run_task, p.payload(t))
+                self.busy[lane] += 1
+                self.hb.add(fut, t)
+                self.futs[fut] = t
+
+    def _release(self, t: _Task) -> list[_Task]:
+        """Queue `t`, or account it cached; the tasks it finished, if any. Once
+        only: a cascade of cached releases can reach a task the loop in `run` is
+        still about to start."""
+        key = _key(t)
+        if key in self.released:
+            return []
+        self.released.add(key)
+        p = self.p
+        if key in p.pending_keys:
+            if not _older_than_a_dependency(t, p.by_id):
+                p.account(t, runner.cached_run(t.parser, t.volume.name))
+                p.show(t.m_idx)
+                return [t]
+            p.stale_keys.add(key)
+        heavy = 0 if t.parser.weight == "heavy" else 1
+        heapq.heappush(self.ready[self._lane(t)], (heavy, t.m_idx, self.order[key], key))
+        return []
+
+    def _finished(self, t: _Task) -> None:
+        """`t` is done (ran, failed or cached): release what waited on it."""
+        stack = [t]
+        while stack:
+            for child in self.unblocks.get(_machine_key(stack.pop()), []):
+                self.left[_key(child)] -= 1
+                if self.left[_key(child)] == 0:
+                    stack += self._release(child)
+
+    def _collect(self, fut) -> None:
+        """One task came back: record it, say what it said, release its dependents."""
+        p = self.p
+        t = self.futs.pop(fut)
+        self.busy[self._lane(t)] -= 1
+        self.hb.remove(fut)
+        try:
+            m_idx, result = fut.result()
+        except BrokenProcessPool:
+            raise
+        except Exception as e:  # noqa: BLE001 - this task's error, not the run's
+            # Raised past run_parser (its payload, the pool's own pickling): that
+            # one task errored, the run goes on (AE-107).
+            m_idx = t.m_idx
+            result = runner.ParserRun(t.parser.id, t.volume.name, "error", 0.0,
+                                      f"{type(e).__name__}: {e}"[:300])
+        # A pool worker's logger has no handlers, so what the parser logged there
+        # reached nothing; this is the first point where it can be written.
+        runner.replay_logs(result)
+        if _key(t) in self.asset_states:
+            started_with, before = self.asset_states.pop(_key(t))
+            # only `ok` applied the lists: a skip leaves the old tables, whatever
+            # skipped it (a missing module, the lists deleted)
+            asset_state.record(_out_dir(t.machine, t.parser.category), t.parser.id,
+                               started_with if result.status == "ok" else before)
+        p.machine_runs[m_idx].append(result)
+        p.done[m_idx] += 1
+        p.show(m_idx)
+        name = p.machines[m_idx].name
+        _log_file_only(f"done {result.parser_id} @{name} {result.status} {result.duration_s}s")
+        if result.trace:
+            # written here, in the parent: the worker has no log handlers
+            _log_file_only(f"traceback {result.parser_id} @{name}: {result.trace}")
+        self._finished(t)
+
+    def _halt(self) -> list[tuple[float, _Task]]:
+        """Stop the heartbeat and the bars; the tasks still in flight."""
+        stuck = self.hb.in_flight()
+        self.hb.stop()
+        self.p.progress.set_note("")
+        self.p.progress.stop()
+        return stuck
+
+    def _shutdown(self, wait: bool) -> None:
+        for ex in (self.thread_ex, self.proc_ex):
+            if ex:
+                ex.shutdown(wait=wait, cancel_futures=not wait)
+
+    def _broken(self) -> None:
+        """A worker process died abruptly (killed, out of memory, or the evidence
+        tree renamed or deleted mid-run). The raw exception says nothing useful:
+        name the tasks in flight and the likely causes."""
+        stuck = self._halt()
+        log.error("[!] a parser worker process died abruptly. In flight:")
+        for e, t in stuck[:10]:
+            log.error(f"    {t.parser.id} @{t.machine.name}  {int(e)}s")
+        _log_file_only("BrokenProcessPool with in-flight: " + "; ".join(
+            f"{t.parser.id} @{t.machine.name} {int(e)}s" for e, t in stuck))
+        log.error("    likely causes: out of memory; evidence files renamed/"
+                  "deleted while the run was going; antivirus killing workers.")
+        log.error("    fix the cause and re-run: completed parsers are cached "
+                  "(.done) and will be skipped.")
+        procs.cancel_all()
+        self._shutdown(wait=False)
+        raise SystemExit(1) from None
+
+    def _interrupted(self) -> None:
+        """Ctrl+C: name whatever was still running, the prime suspect for "it just
+        hangs and never finishes, with no error"."""
+        stuck = self._halt()
+        if stuck:
+            log.warning(f"[!] {len(stuck)} task(s) still running at cancel "
+                        f"(prime suspects for the hang):")
+            for e, t in stuck[:10]:
+                log.warning(f"    {t.parser.id} @{t.machine.name}  {int(e)}s")
+            _log_file_only("cancelled with in-flight: " + "; ".join(
+                f"{t.parser.id} @{t.machine.name} {int(e)}s" for e, t in stuck))
+            _dump_stacks()   # exact file:line of whatever was stuck -> log
+            log.warning("    thread stacks written to aeng-run.log")
+        procs.cancel_all()
+        self._shutdown(wait=False)
+
+
 def run_all(machines: list[Machine], parsers: list[ParserManifest],
             cfg: Config, force: bool = False) -> list[tuple[Machine, list[runner.ParserRun]]]:
     """Run the parsers of all machines in a global pool. Returns (machine, runs)."""
     # What a parser removed from the engine left in these machines goes first, so
     # nothing below consolidates a table no parser produces any more.
     left = retired.sweep(machines, _out_dir, parsers=parsers)
-    totals: list[int] = []
-    machine_runs: dict[int, list[runner.ParserRun]] = {i: [] for i in range(len(machines))}
-    per_machine: list[list[_Task]] = []
-    # One it could not delete is consolidated this run: an error of that id on that
-    # machine, so the run's verdict and run-summary say so, not only a log line.
-    for i, pid, name in left:
-        vol = machines[i].volumes[0].name if machines[i].volumes else ""
-        machine_runs[i].append(runner.ParserRun(
-            pid, vol, "error", 0.0,
-            f"removed parser: could not delete {name} (open in another program?); "
-            "it is consolidated this run and retried next run"))
-
-    for i, m in enumerate(machines):
-        applicable = _topo_order(_applicable(m, parsers))
-        levels = _levels(applicable)
-        totals.append(len(applicable) * max(1, len(m.volumes)))
-        per_machine.append(
-            [_Task(i, m, vol, p, levels[p.id]) for vol in m.volumes for p in applicable]
-        )
-
-    # Round-robin across machines: since v0.7.133 only the final tie-break of the
-    # dispatch order, which `_pump` sets (heavy parsers first, then lowest machine).
-    tasks: list[_Task] = [t for group in zip_longest(*per_machine) for t in group if t is not None]
-
+    p = _Pass(machines, parsers, cfg, force)
+    p.record_retired(left)
+    tasks = p.plan()
     if not tasks:
-        return [(m, machine_runs[i]) for i, m in enumerate(machines)]
-
-    # One bar per HOST, not per machine: its live volume, snapshots, a second
-    # acquisition and its memory share a line (v0.7.122). Counters stay per
-    # machine; `_show` sums a host's members onto its bar.
-    groups = console_groups.group(machines)
-    line_of = {i: g for g, (_label, members) in enumerate(groups) for i in members}
-    progress = Progress([text for text, _ in groups],
-                        [sum(totals[i] for i in members) for _, members in groups],
-                        noun="hosts")
-    done = [0] * len(machines)
-
-    def _show(m_idx: int) -> None:
-        g = line_of[m_idx]
-        members = groups[g][1]
-        finished = all(done[i] >= totals[i] for i in members)
-        progress.update(g, done=sum(done[i] for i in members),
-                        status="done" if finished else None)
-
-    def _payload(t: _Task):
-        return (t.m_idx, t.parser, t.volume.path,
-                _out_dir(t.machine, t.parser.category),
-                cfg.tools_dir, cfg.assets_dir, t.machine.name, t.volume.name,
-                # A stale parser is forced: `run_parser` checks its own marker
-                # again and would answer "cached" without running it.
-                force or (t.m_idx, str(t.volume.path), t.parser.id) in stale_keys,
-                # A tuple, not the list: this crosses into a process-pool worker.
-                tuple(cfg.internal_networks))
-
-    # Pre-skip parsers already completed (.done marker present): account them
-    # without dispatching, so a re-run doesn't pay the pool/process-spawn cost
-    # just to have each worker return "already parsed".
-    #
-    # A parser whose own fingerprint is unchanged is still NOT cached when
-    # something it depends on runs again: it reads that parser's tables, and the
-    # ones it built last time came from the old ones (v0.7.96). Measured: a
-    # changed alert_mem_yara re-ran and the mem_findings built on it stayed cached, so
-    # the alerts kept the severities of the run before. `tasks` keeps each
-    # machine's topological order, so this also carries down a chain.
-    #
-    # "Runs again" means it wrote a new marker, which is only known once it has
-    # finished: a dependency that is dispatched but ends skipped or failed (no
-    # Sysmon channel, an image with no kernel) changed nothing, and treating its
-    # dispatch as a change would re-run its dependents on every run. So a
-    # dependent that is cached on its own fingerprint but has a dependency in
-    # this run is `pending`: when its dependencies have finished (`_release`) it
-    # re-runs only if a dependency's marker is now newer than its own,
-    # and is accounted cached otherwise. A dependency that re-ran in an EARLIER
-    # run counts by the same test -- what a case processed before this check
-    # existed is left holding. A dependent forced this way that then fails keeps
-    # its older marker and is retried next run, as any failed parser is.
-    by_id = {p.id: p for p in parsers}
-    # One digest per set of lists for the whole pass, not one per task (AE-111).
-    asset_memo: dict = {}
-    networks = tuple(cfg.internal_networks)
-    to_run: list[_Task] = []
-    rerun: set[tuple] = set()
-    stale_keys: set[tuple] = set()
-    pending_keys: set[tuple] = set()
-    missing = 0
-    for t in tasks:
-        here = (t.m_idx, str(t.volume.path))
-        key = (*here, t.parser.id)
-        if _older_than_a_dependency(t, by_id):
-            stale_keys.add(key)
-        elif runner.is_cached(t.parser, _out_dir(t.machine, t.parser.category), force):
-            if not asset_state.unchanged(t.parser, _out_dir(t.machine, t.parser.category),
-                                         cfg.assets_dir, asset_memo, networks):
-                # a list it reads was edited: run it, forced past its own marker
-                stale_keys.add(key)
-            elif not any((*here, dep) in rerun for dep in t.parser.depends_on):
-                machine_runs[t.m_idx].append(runner.cached_run(t.parser, t.volume.name))
-                done[t.m_idx] += 1
-                continue
-            else:
-                pending_keys.add(key)
-        if key not in pending_keys and _missing_requirement(t):
-            # Answered here, not by a worker (AE-111): 1,830 of 2,100 tasks of a
-            # measured pass were handed to a pool only to say this, 0.07 s in the
-            # parent. Not in `rerun`: a skip writes no marker, so it changes
-            # nothing its dependents read. A pending task keeps the worker's order
-            # -- its own marker first -- and is decided when it is released.
-            machine_runs[t.m_idx].append(_skipped_missing(t))
-            done[t.m_idx] += 1
-            missing += 1
-            continue
-        to_run.append(t)
-        rerun.add(key)
-
-    # Split the work by execution model:
-    #  - python handlers are CPU-bound -> a process pool gives real parallelism
-    #    past the GIL, but spawning a worker re-imports the package (costly on
-    #    Windows), so it only pays off with enough tasks to amortise it (#3).
-    #  - command parsers run external tools (GIL released; Ctrl+C needs
-    #    procs.cancel_all to reach their Popens) -> threads.
-    py = sum(1 for t in to_run if not t.parser.command)
-    cmd = len(to_run) - py
-    # Not counted as cached (found by review): a first run of a case with nothing
-    # of a parser's input on it read "all N task(s) already parsed".
-    cached = len(tasks) - len(to_run) - missing
-    absent = f" | {missing} artifact missing" if missing else ""
-    use_proc, proc_workers, thread_workers = _plan_pools(py, cmd, cfg.max_workers, cfg.parse_processes)
-
-    if to_run:
-        pools = ([f"{proc_workers} proc"] if proc_workers else []) + \
-                ([f"{thread_workers} thread"] if thread_workers else [])
-        log.info(f"    {len(to_run)} task(s) to run | {' + '.join(pools)}"
-                 + (f" | {cached} cached" if cached else "") + absent)
-    elif not missing:
-        log.info(f"    all {len(tasks)} task(s) already parsed (use --force to re-run)")
-    else:
-        log.info(f"    nothing to run | {cached} cached{absent}")
-
-    progress.start()
+        return p.results(write=False)
+    p.start_bars()
+    to_run, missing = p.triage(tasks)
+    pools = p.log_plan(tasks, to_run, missing)
+    p.progress.start()
     for i in range(len(machines)):   # reflect the pre-skips on the bars at once
-        _show(i)
-
+        p.show(i)
     if to_run:
-        thread_ex = ThreadPoolExecutor(max_workers=thread_workers) if thread_workers else None
-        proc_ex = (ProcessPoolExecutor(max_workers=proc_workers, initializer=_worker_init)
-                   if use_proc else None)
-
-        # In-flight registry (task -> submit time), guarded so the heartbeat thread
-        # can sample it while the main thread drains completions.
-        pending: dict = {}
-        pend_lock = threading.Lock()
-        stop_hb = threading.Event()
-
-        def _slowest():
-            now = time.monotonic()
-            with pend_lock:
-                items = [(now - ts, t) for t, ts in pending.values() if now - ts >= _SLOW_AFTER]
-            items.sort(key=lambda x: x[0], reverse=True)
-            return items
-
-        def _heartbeat():
-            # Surface the slowest in-flight parser(s) both live (footer under the
-            # bars) and on disk, so a hang/slow parser names itself even though
-            # run.json is only written once the whole pool has joined. Past
-            # _STACK_DUMP_AFTER the watchdog also dumps thread stacks: the log
-            # then holds the exact file:line where a stuck handler sits.
-            last_dump = 0.0
-            while not stop_hb.wait(_HEARTBEAT_EVERY):
-                slow = _slowest()
-                if slow:
-                    progress.set_note("slow: " + ", ".join(
-                        f"{t.parser.id}@{t.machine.name} {int(e)}s" for e, t in slow[:3]))
-                    _log_file_only("still running: " + "; ".join(
-                        f"{t.parser.id} @{t.machine.name} {int(e)}s" for e, t in slow))
-                    now = time.monotonic()
-                    if slow[0][0] >= _STACK_DUMP_AFTER and now - last_dump >= _STACK_DUMP_AFTER:
-                        _dump_stacks()
-                        last_dump = now
-                else:
-                    progress.set_note("")
-
-        hb = threading.Thread(target=_heartbeat, daemon=True, name="aeng-heartbeat")
-        hb.start()
-        # Each task is ready as soon as ITS dependencies have finished, on its
-        # own machine (v0.7.130). Until then a whole dependency level waited for
-        # the slowest task of that level on ANY machine: measured on a
-        # 15-machine case, one 28-minute DeepBlue held every machine's level-1
-        # parsers for ~15 minutes while nothing else ran.
-        #
-        # Ready tasks wait HERE, not in the pools' queues, and a pool is handed
-        # one only when it has a free worker (v0.7.133): heavy parsers first,
-        # then the lowest machine. Handed everything at once, the pools ran it
-        # first come first served, so a dependent released late sat behind every
-        # other machine's queued work and all 29 machines of a measured case
-        # finished within the last 90 s of a 946 s parse. Machine by machine,
-        # each one's outputs are ready as it finishes; heavy ones first, so no
-        # 10-minute parser starts late and stretches the tail.
-        waiting_on = _dependencies(to_run)
-        unblocks: dict[tuple, list[_Task]] = {}
-        for t in to_run:
-            for dep in set(waiting_on[_key(t)]):
-                unblocks.setdefault(dep, []).append(t)
-        left = {_key(t): len(waiting_on[_key(t)]) for t in to_run}
-        futs: dict = {}
-        asset_states: dict[tuple, str] = {}
-        released: set[tuple] = set()
-        order = {_key(t): i for i, t in enumerate(to_run)}
-        by_key = {_key(t): t for t in to_run}
-        lanes = {"proc": proc_ex, "thread": thread_ex}
-        cap = {"proc": max(1, proc_workers), "thread": max(1, thread_workers)}
-        busy = {"proc": 0, "thread": 0}
-        ready: dict[str, list] = {"proc": [], "thread": []}
-
-        def _lane(t: _Task) -> str:
-            return "proc" if (proc_ex and not t.parser.command) else "thread"
-
-        def _pump() -> None:
-            """Hand each pool its next tasks, while it has free workers."""
-            for lane, heap in ready.items():
-                while heap and busy[lane] < cap[lane]:
-                    t = by_key[heapq.heappop(heap)[-1]]
-                    # the state of the lists it reads as it starts, recorded when it
-                    # ends: one edited while it runs is a change next time
-                    out = _out_dir(t.machine, t.parser.category)
-                    asset_states[_key(t)] = (asset_state.digest(t.parser, cfg.assets_dir,
-                                                                asset_memo, networks),
-                                             asset_state.begin(out, t.parser.id))
-                    fut = lanes[lane].submit(_run_task, _payload(t))
-                    busy[lane] += 1
-                    with pend_lock:
-                        pending[fut] = (t, time.monotonic())
-                    futs[fut] = t
-
-        def _release(t: _Task) -> list[_Task]:
-            """Dispatch `t`, or account it cached; the tasks it finished, if any.
-            Once only: a cascade of cached releases can reach a task the loop
-            below is still about to start."""
-            key = _key(t)
-            if key in released:
-                return []
-            released.add(key)
-            if key in pending_keys:
-                if not _older_than_a_dependency(t, by_id):
-                    machine_runs[t.m_idx].append(runner.cached_run(t.parser, t.volume.name))
-                    done[t.m_idx] += 1
-                    _show(t.m_idx)
-                    return [t]
-                stale_keys.add(key)
-            heavy = 0 if t.parser.weight == "heavy" else 1
-            heapq.heappush(ready[_lane(t)], (heavy, t.m_idx, order[key], key))
-            return []
-
-        def _finished(t: _Task) -> None:
-            """`t` is done (ran, failed or cached): release what waited on it."""
-            stack = [t]
-            while stack:
-                for child in unblocks.get(_machine_key(stack.pop()), []):
-                    left[_key(child)] -= 1
-                    if left[_key(child)] == 0:
-                        stack += _release(child)
-
-        try:
-            for t in to_run:
-                if left[_key(t)] == 0:
-                    for cached in _release(t):
-                        _finished(cached)
-            _pump()
-            while futs:
-                finished, _ = wait(list(futs), return_when=FIRST_COMPLETED)
-                for fut in finished:
-                    t = futs.pop(fut)
-                    busy[_lane(t)] -= 1
-                    with pend_lock:
-                        pending.pop(fut, None)
-                    try:
-                        m_idx, result = fut.result()
-                    except BrokenProcessPool:
-                        raise
-                    except Exception as e:  # noqa: BLE001 - this task's error, not the run's
-                        # Raised past run_parser (its payload, the pool's own
-                        # pickling): that one task errored, the run goes on (AE-107).
-                        m_idx = t.m_idx
-                        result = runner.ParserRun(t.parser.id, t.volume.name, "error", 0.0,
-                                                  f"{type(e).__name__}: {e}"[:300])
-                    # Say here what the parser said there. A pool worker's logger
-                    # has no handlers, so the call it made reached nothing; this is
-                    # the first point in the run where it can actually be written.
-                    runner.replay_logs(result)
-                    if _key(t) in asset_states:
-                        started_with, before = asset_states.pop(_key(t))
-                        # only `ok` applied the lists: a skip leaves the old tables,
-                        # whatever skipped it (a missing module, the lists deleted)
-                        asset_state.record(_out_dir(t.machine, t.parser.category), t.parser.id,
-                                           started_with if result.status == "ok" else before)
-                    machine_runs[m_idx].append(result)
-                    done[m_idx] += 1
-                    _show(m_idx)
-                    _log_file_only(f"done {result.parser_id} @{machines[m_idx].name} "
-                                   f"{result.status} {result.duration_s}s")
-                    if result.trace:
-                        # Written HERE, in the parent, because the worker that
-                        # produced it has no log handlers to write it with.
-                        _log_file_only(f"traceback {result.parser_id} "
-                                       f"@{machines[m_idx].name}: {result.trace}")
-                    _finished(t)
-                _pump()
-        except BrokenProcessPool:
-            # A worker process died abruptly (killed, out of memory, or the
-            # evidence tree was renamed/deleted mid-run). The raw exception says
-            # nothing useful -- name the in-flight tasks and the likely causes.
-            now = time.monotonic()
-            with pend_lock:
-                stuck = sorted(((now - ts, t) for t, ts in pending.values()),
-                               key=lambda x: x[0], reverse=True)
-            stop_hb.set()
-            progress.set_note("")
-            progress.stop()
-            log.error("[!] a parser worker process died abruptly. In flight:")
-            for e, t in stuck[:10]:
-                log.error(f"    {t.parser.id} @{t.machine.name}  {int(e)}s")
-            _log_file_only("BrokenProcessPool with in-flight: " + "; ".join(
-                f"{t.parser.id} @{t.machine.name} {int(e)}s" for e, t in stuck))
-            log.error("    likely causes: out of memory; evidence files renamed/"
-                      "deleted while the run was going; antivirus killing workers.")
-            log.error("    fix the cause and re-run: completed parsers are cached "
-                      "(.done) and will be skipped.")
-            procs.cancel_all()
-            if thread_ex:
-                thread_ex.shutdown(wait=False, cancel_futures=True)
-            if proc_ex:
-                proc_ex.shutdown(wait=False, cancel_futures=True)
-            raise SystemExit(1) from None
-        except KeyboardInterrupt:
-            # Name whatever was still running when the analyst gave up: the prime
-            # suspect for "it just hangs and never finishes, with no error".
-            now = time.monotonic()
-            with pend_lock:
-                stuck = sorted(((now - ts, t) for t, ts in pending.values()),
-                               key=lambda x: x[0], reverse=True)
-            stop_hb.set()
-            progress.set_note("")
-            progress.stop()
-            if stuck:
-                log.warning(f"[!] {len(stuck)} task(s) still running at cancel "
-                            f"(prime suspects for the hang):")
-                for e, t in stuck[:10]:
-                    log.warning(f"    {t.parser.id} @{t.machine.name}  {int(e)}s")
-                _log_file_only("cancelled with in-flight: " + "; ".join(
-                    f"{t.parser.id} @{t.machine.name} {int(e)}s" for e, t in stuck))
-                _dump_stacks()   # exact file:line of whatever was stuck -> log
-                log.warning("    thread stacks written to aeng-run.log")
-            procs.cancel_all()
-            if thread_ex:
-                thread_ex.shutdown(wait=False, cancel_futures=True)
-            if proc_ex:
-                proc_ex.shutdown(wait=False, cancel_futures=True)
-            raise
-        finally:
-            stop_hb.set()
-        if thread_ex:
-            thread_ex.shutdown(wait=True)
-        if proc_ex:
-            proc_ex.shutdown(wait=True)
-        progress.set_note("")
-    progress.stop()
-
-    results: list[tuple[Machine, list[runner.ParserRun]]] = []
-    for i, m in enumerate(machines):
-        _write_manifest(m, machine_runs[i])
-        results.append((m, machine_runs[i]))
-    return results
+        _Dispatch(p, to_run, pools).run()
+    p.progress.stop()
+    return p.results()
