@@ -409,8 +409,7 @@ Detections land in each machine's `CSVs\Detections\` and in its `.db` as
   source IP, with the IP's country and whether it is Tor or hosting.
 - **Live response**: flags over processes, connections, services and tasks.
 
-Your own detections: add patterns to `assets/web_suspicious.txt` and tool names to
-`suspicious_tools.txt`, or your own Sigma rules. See
+To add your own (web patterns, tool names, remote-access tools, Sigma rules), see
 [CUSTOM_DETECTIONS.md](CUSTOM_DETECTIONS.md).
 
 ---
