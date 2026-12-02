@@ -601,10 +601,13 @@ browser; the `.xlsx` is hardly used.
   config reference beyond the guide's table, `aeng run --help` examples, and
   the atlas on GitHub Pages.
 
-### AE-057 · pendiente · ARCHITECTURE.md says how it works today
+### AE-057 · hecha · ARCHITECTURE.md says how it works today
 - 2026-11-11: 23,000 words, 138 version mentions, one table cell of 5,373
   characters. Move the history and the measurements to the CHANGELOG (or ADRs)
   and keep what a contributor needs; it is also what every session reads.
+- 2026-12-02: done in v0.7.217: 17,400 words, one version mention (the summary
+  schema's, which a test reads); history left to the commit messages, sections
+  regrouped by phase and by shared piece.
 
 ### Waiting on the user
 

@@ -5,6 +5,18 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.217 — 2026-12-02
+
+`docs/ARCHITECTURE.md` says how the engine works today (AE-057).
+
+- The version history and the old measurements are out (they are in the commit
+  messages); 25,700 words are 17,400.
+- Phase 0, extraction, the run verdict and the consolidation cache are together
+  under the pipeline (§2); the shared detection pieces under §13; every Sigma
+  engine, Windows tables and memory included, under §14; `sweep --raw` beside the
+  MCP server (§10a).
+- No code changes.
+
 ## v0.7.216 — 2026-12-01
 
 One name and one shape per concept in the engine tables (AE-125). **Columns
