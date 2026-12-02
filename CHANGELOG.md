@@ -5,6 +5,22 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.218 — 2026-12-02
+
+The longest functions cut into parts that can be read and tested (AE-115). No
+change in what a run does or writes.
+
+- `scheduler.run_all` (377 lines) is the order of its steps: the pass plans the
+  tasks and accounts the cached ones, the dispatch feeds the pools, the heartbeat
+  names the slow tasks.
+- `run-summary.txt` is rendered from the summary itself, so the two files cannot
+  disagree.
+- One way to open and close a build's outputs (the `.db`, a scratch database, the
+  `.xlsx`, and what a locked one degrades to) for a machine and a merged host,
+  and one SQLite identifier quote instead of five copies.
+- Every unit is consolidated again once (the consolidation code changed); nothing
+  is re-parsed.
+
 ## v0.7.217 — 2026-12-02
 
 `docs/ARCHITECTURE.md` says how the engine works today (AE-057).

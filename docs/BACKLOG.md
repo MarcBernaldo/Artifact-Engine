@@ -550,7 +550,7 @@ browser; the `.xlsx` is hardly used.
 
 ### Repository and process
 
-### AE-115 · pendiente · Functions too long to test, and one verdict expression
+### AE-115 · hecha · Functions too long to test, and one verdict expression
 - 2026-11-12: `scheduler.run_all` (348 lines, complexity 52), `report.
   build_run_summary` (268, with the status decided inline), `consolidate.build`
   and `_build_merged` (two copies of one structure). Cut the verdict into a pure
@@ -562,6 +562,13 @@ browser; the `.xlsx` is hardly used.
   it goes with the `consolidate.build`/`_build_merged` split. The two
   `_file_digest` are not copies (SHA-1 with `-` against SHA-256 with
   `unreadable`), and unifying them changes every fingerprint: not worth it.
+- 2026-12-02: done in v0.7.218: `run_all` -> `_Pass` / `_Dispatch` / `_Heartbeat`;
+  `build_run_summary` -> `_tally` / `_summary_text` / `_write_summary` (the .txt
+  read off the dict); `_open_outputs` / `_close_outputs` shared by `build` and
+  `_build_merged`; `sqlite_ro.ident` for the five `_q`. Same `.db` on the real
+  cases, table by table. Left to AE-116, where a type checker reads them: the
+  statuses as a `Literal` (in `runner`, every handler's closure: a full
+  re-parse) and the summary as a `TypedDict`.
 
 ### AE-116 · pendiente · A type checker and wider lint in CI
 - 2026-11-12: no mypy or pyright; 84% of `core` and 60% of `handlers` functions
