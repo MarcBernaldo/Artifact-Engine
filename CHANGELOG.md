@@ -5,6 +5,19 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.219 — 2026-12-02
+
+The documentation says what a reader needs and stops. No code changed.
+
+- `ARCHITECTURE.md` from about 17,000 words to 5,000: how each piece works and the
+  traps to avoid; the history is in the commit messages.
+- `LATERAL_MOVEMENT.md`, `WEB_METRICS.md` and `CUSTOM_DETECTIONS.md` rewritten as
+  guides: what the page or list shows, how to use it, how to read it, and a short
+  note for contributors.
+- Fixed on the way: the graph's registry RDP reason is `rdp_outbound`; editing a
+  list does not stop `aeng update` from refreshing rules, only the engine; the
+  generated LOL catalogs are not replaced by an update.
+
 ## v0.7.218 — 2026-12-02
 
 The longest functions cut into parts that can be read and tested (AE-115). No
