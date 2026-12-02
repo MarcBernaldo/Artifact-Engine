@@ -342,38 +342,7 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
     `run_status` for what `complete` covers.
     """
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    per_machine, errors = [], []
-    timed: list[tuple[float, str, str, str]] = []
-    tot_ok = tot_cached = tot_skip = tot_err = 0
-    for machine, runs in results:
-        # A cached parser counts as done, because it IS done: its tables are on
-        # disk and the marker carries the fingerprint that produced them. Kept in
-        # its own column as well, so "what this run did" is still readable.
-        cached = sum(1 for r in runs if r.status == "cached")
-        ok = sum(1 for r in runs if r.status == "ok") + cached
-        skip = sum(1 for r in runs if r.status == "skipped")
-        err = sum(1 for r in runs if r.status == "error")
-        tot_ok += ok
-        tot_cached += cached
-        tot_skip += skip
-        tot_err += err
-        slowest = max(runs, key=lambda r: r.duration_s, default=None)
-        time_s = sum(r.duration_s for r in runs)
-        for r in runs:
-            if r.status == "error":
-                errors.append({"machine": machine.display or machine.name,
-                               "parser": r.parser_id, "detail": r.detail})
-            if r.status != "cached":
-                timed.append((r.duration_s, r.parser_id,
-                              machine.display or machine.name, r.status))
-        per_machine.append({
-            "machine": machine.display or machine.name, "os": machine.os,
-            "collector": machine.collector, "ok": ok, "cached": cached,
-            "skipped": skip, "errors": err,
-            "time_s": round(time_s, 1),
-            "slowest": (f"{slowest.parser_id} ({slowest.duration_s:.0f}s)" if slowest else "-"),
-        })
-
+    per_machine, errors, timed, totals = _tally(results)
     # The long poles of THIS run, across machines: what to measure before
     # scheduling longest-first or capping a heavy tool. A cached task took no
     # time this run, so it is not one of them.
@@ -404,13 +373,12 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
         # The one field a caller can branch on (`run_status`), and the exit code
         # is DERIVED from it rather than computed a second time next to it -- see
         # `cmd_run`. Two expressions of the same verdict are two that can disagree.
-        "status": run_status(errors=tot_err, incomplete=len(incomplete),
+        "status": run_status(errors=totals["errors"], incomplete=len(incomplete),
                              broken=len(broken), waiting=len(waiting),
                              not_hashed=len(not_hashed), not_covered=len(not_covered),
                              machines=len(results)),
         "machines": len(results),
-        "totals": {"ok": tot_ok, "cached": tot_cached,
-                   "skipped": tot_skip, "errors": tot_err},
+        "totals": totals,
         "broken_units": broken,
         "per_machine": per_machine,
         "errors": errors,
@@ -428,12 +396,54 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
         "not_hashed": not_hashed,
         # What the run did not cover, each with its kind (core/gaps.py, AE-108).
         "not_covered": not_covered,
-        # This run's slowest parser x machine tasks, longest first (v0.7.126).
+        # This run's slowest parser x machine tasks, longest first.
         "slowest_tasks": slowest_tasks,
         # How long each phase took, in the order the run entered them (AE-112).
         "phase_seconds": dict(phase_seconds or {}),
     }
+    _write_summary(root, _summary_text(summary), summary)
+    return summary
 
+
+def _tally(results: list[tuple[Machine, list[ParserRun]]]
+           ) -> tuple[list[dict], list[dict], list[tuple[float, str, str, str]], dict]:
+    """(per machine, errors, (seconds, parser, machine, status) of every task
+    that ran, totals)."""
+    per_machine, errors = [], []
+    timed: list[tuple[float, str, str, str]] = []
+    totals = {"ok": 0, "cached": 0, "skipped": 0, "errors": 0}
+    for machine, runs in results:
+        name = machine.display or machine.name
+        # A cached parser counts as done, because it IS done: its tables are on
+        # disk and the marker carries the fingerprint that produced them. Kept in
+        # its own column as well, so "what this run did" is still readable.
+        cached = sum(1 for r in runs if r.status == "cached")
+        ok = sum(1 for r in runs if r.status == "ok") + cached
+        skip = sum(1 for r in runs if r.status == "skipped")
+        err = sum(1 for r in runs if r.status == "error")
+        totals["ok"] += ok
+        totals["cached"] += cached
+        totals["skipped"] += skip
+        totals["errors"] += err
+        slowest = max(runs, key=lambda r: r.duration_s, default=None)
+        for r in runs:
+            if r.status == "error":
+                errors.append({"machine": name, "parser": r.parser_id, "detail": r.detail})
+            if r.status != "cached":
+                timed.append((r.duration_s, r.parser_id, name, r.status))
+        per_machine.append({
+            "machine": name, "os": machine.os,
+            "collector": machine.collector, "ok": ok, "cached": cached,
+            "skipped": skip, "errors": err,
+            "time_s": round(sum(r.duration_s for r in runs), 1),
+            "slowest": (f"{slowest.parser_id} ({slowest.duration_s:.0f}s)" if slowest else "-"),
+        })
+    return per_machine, errors, timed, totals
+
+
+def _summary_text(s: dict) -> list[str]:
+    """run-summary.txt, read off the summary itself so the two say one thing."""
+    per_machine, errors, totals = s["per_machine"], s["errors"], s["totals"]
     # Column widths grow with the data so long machine names never collide with
     # the next column (a 2-space gutter always separates them).
     mw = max((len(m["machine"]) for m in per_machine), default=7)
@@ -443,8 +453,9 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
     lines = [
         "Artifact-Engine - Run summary",
         "=" * 64,
-        f"Generated: {now}",
-        f"Machines : {len(results)}  |  OK {tot_ok} | skipped {tot_skip} | errors {tot_err}",
+        f"Generated: {s['generated']}",
+        (f"Machines : {s['machines']}  |  OK {totals['ok']} | skipped {totals['skipped']}"
+         f" | errors {totals['errors']}"),
         "",
         f"  {'Machine':<{mw}}  {'OS':<{ow}}  {'OK':>4}{'Sk':>4}{'Er':>4}  {'Time':>7}  Slowest",
     ]
@@ -459,27 +470,41 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
     else:
         lines += ["", "Errors: none"]
 
-    if phase_seconds:
+    if s["phase_seconds"]:
         lines += ["", "Time per phase:"]
-        lines += [f"  {secs:>8.1f}s  {name}" for name, secs in phase_seconds.items()]
+        lines += [f"  {secs:>8.1f}s  {name}" for name, secs in s["phase_seconds"].items()]
 
+    slowest_tasks = s["slowest_tasks"]
     if slowest_tasks:
         lines += ["", f"Slowest tasks this run (top {len(slowest_tasks)}):"]
         lines += [f"  {t['seconds']:>8.1f}s  {t['parser']:<26} {t['machine']}"
                   + ("" if t["status"] == "ok" else f"  ({t['status']})")
                   for t in slowest_tasks]
+    return lines + _summary_gaps(s)
 
-    # Above the table would be better still, but this file is appended to by eye
-    # and the totals line is what people read first. What matters is that it is
-    # HERE at all: without it the ok/skipped counts describe a triage, and a
-    # triage of half an archive looks exactly like a triage of a quiet host.
+
+def _acquisition_lines(entries: list[dict]) -> list[str]:
+    out = []
+    for a in entries:
+        detail = f"  -- {a['detail']}" if a.get("detail") else ""
+        out.append(f"  {a['archive']}: {a['status']}{detail}")
+    return out
+
+
+def _summary_gaps(s: dict) -> list[str]:
+    """The blocks that say what the counts above do not cover."""
+    incomplete, damaged = s["incomplete_acquisitions"], s["damaged_acquisitions"]
+    broken, waiting = s["broken_units"], s["waiting_acquisitions"]
+    not_covered, not_hashed = s["not_covered"], s["not_hashed"]
+    lines: list[str] = []
+    # Without this block the ok/skipped counts describe a triage, and a triage of
+    # half an archive looks exactly like a triage of a quiet host.
     if incomplete:
         lines += ["", f"Acquisitions that did NOT extract whole: {len(incomplete)}",
                   "  The parsers below them ran on part of an archive. What they did",
                   "  not report is not a finding about the machine."]
         for a in incomplete:
-            detail = f"  -- {a['detail']}" if a.get("detail") else ""
-            lines.append(f"  {a['archive']}: {a['status']}{detail}")
+            lines += _acquisition_lines([a])
             if a.get("machines"):
                 lines.append(f"    detected and parsed as: {', '.join(a['machines'])}")
     else:
@@ -497,13 +522,10 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
                   "  while it was being written (a lock file, a .LOG1, a write-ahead",
                   "  log), or damaged. A parser over such a member does not fail --",
                   "  it reports, and nothing in its table says the bytes were wrong."]
-        for a in damaged:
-            detail = f"  -- {a['detail']}" if a.get("detail") else ""
-            lines.append(f"  {a['archive']}: {a['status']}{detail}")
+        lines += _acquisition_lines(damaged)
 
-    # A machine can parse perfectly and still leave nothing to open. Named here
-    # for the same reason as the block above: the ok/skipped table describes the
-    # PARSING, and says nothing about whether the outputs it feeds were built.
+    # A machine can parse perfectly and still leave nothing to open: the table
+    # describes the PARSING, not whether the outputs it feeds were built.
     if broken:
         # Units, not entries: one unit can fail consolidation AND its report, and
         # a reader counting machines would then be told about two.
@@ -511,26 +533,19 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
         lines += ["", f"Units whose outputs were NOT built: {hurt}",
                   "  Their parsed CSVs are on disk; the .db/.xlsx/report.txt are not.",
                   "  Re-running rebuilds them without re-parsing."]
-        for b in broken:
-            lines.append(f"  {b['unit']}: {b['stage']} -- {b.get('detail', '')}")
+        lines += [f"  {b['unit']}: {b['stage']} -- {b.get('detail', '')}" for b in broken]
 
-    # Named even though nothing under them was parsed -- BECAUSE nothing under
-    # them was parsed. This file is the record of what the run covered, and an
-    # archive it did not open is the one thing a reader cannot see for themselves
-    # from the table above.
+    # Named BECAUSE nothing under them was parsed: an archive the run did not open
+    # is the one thing a reader cannot see for themselves from the table above.
+    # "This run did not open them", not "nothing has ever read them": an earlier
+    # run may have opened one that is held now because a seal arrived afterwards
+    # and does not match.
     if waiting:
-        # "this run did not open them", not "nothing has ever read them": the same
-        # archive may have been opened by an EARLIER run and be held now because a
-        # seal arrived afterwards and does not match. What that run recorded is in
-        # traces.csv and under the destination, and it is exactly what a mismatch
-        # calls into question.
         lines += ["", f"Acquisitions this run did NOT open: {len(waiting)}",
                   "  Not hashed, not extracted and not parsed BY THIS RUN: they have",
                   "  not finished arriving. The next run looks at them again. If an",
                   "  earlier run opened one, what it recorded describes that copy."]
-        for a in waiting:
-            detail = f"  -- {a['detail']}" if a.get("detail") else ""
-            lines.append(f"  {a['archive']}: {a['status']}{detail}")
+        lines += _acquisition_lines(waiting)
 
     if not_covered:
         lines += ["", f"NOT covered by this run: {len(not_covered)}"]
@@ -541,7 +556,10 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
                   "  Not in the custody record (traces.txt says NOT HASHED); the next",
                   "  run tries them again."]
         lines += [f"  {a['path']}  -- {a['detail']}" for a in not_hashed]
+    return lines
 
+
+def _write_summary(root: Path, lines: list[str], summary: dict) -> None:
     try:
         (root / "run-summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         (root / "run-summary.json").write_text(
@@ -557,4 +575,3 @@ def build_run_summary(root: Path, results: list[tuple[Machine, list[ParserRun]]]
         log.warning(f"[!] could not write run summary: {e}")
         summary["status"] = "incomplete"
         summary["summary_write_error"] = str(e)[:200]
-    return summary
