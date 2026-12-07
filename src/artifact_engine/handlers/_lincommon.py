@@ -11,6 +11,7 @@ import bz2
 import csv
 import gzip
 import lzma
+import os
 import re
 from collections import deque
 from contextlib import contextmanager
@@ -37,13 +38,28 @@ def root(evidence: Path) -> Path:
     return r if r.is_dir() else evidence
 
 
+# Never searched for a live_response: the filesystem copy, and the engine's own
+# output, where the parsers running alongside create and remove work folders.
+_NOT_A_COLLECTION = frozenset({"[root]", "csvs", "jsons"})
+
+
 def live_response(evidence: Path) -> Path | None:
     """UAC live_response/ directory (collected command outputs), a sibling of
-    [root]. Returns None if this acquisition has no live-response data."""
+    [root]. Returns None if this acquisition has no live-response data.
+
+    Below the machine folder the search skips `_NOT_A_COLLECTION` and a folder
+    that disappears while it looks. It walked everything until v0.7.220: on a
+    collection with no live_response that meant the whole filesystem copy, and a
+    `.work_*` folder removed by another parser mid-walk ended this one in error.
+    """
     d = evidence / "live_response"
     if d.is_dir():
         return d
-    return next((h for h in evidence.rglob("live_response") if h.is_dir()), None)
+    for top, dirs, _files in os.walk(evidence):      # unreadable folders: skipped
+        dirs[:] = sorted(x for x in dirs if x.lower() not in _NOT_A_COLLECTION)
+        if "live_response" in dirs:
+            return Path(top) / "live_response"
+    return None
 
 
 def read_text(path: Path) -> str:

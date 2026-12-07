@@ -26,6 +26,7 @@ from urllib.parse import unquote
 
 from artifact_engine.core.sigma_prefilter import trie_pattern
 from artifact_engine.handlers._lincommon import iter_log_lines, read_lines, root
+from artifact_engine.handlers._tables import walk_files
 
 # Where web servers keep access logs (relative to [root]).
 _LOG_BASES = ("var/log/apache2", "var/log/httpd", "var/log/nginx", "var/log/lighttpd")
@@ -283,9 +284,7 @@ def iter_access_files(evidence: Path, clf_only: bool = True, csv_ok: bool = Fals
             yield f
     if found or (evidence / "[root]").is_dir():
         return           # real acquisition (or the drop mirrors var/log): no fallback
-    for f in sorted(evidence.rglob("*")):
-        if not f.is_file():
-            continue
+    for f in sorted(walk_files(evidence)):
         rel = f.relative_to(evidence)
         if any(p.lower() in _DROP_SKIP_DIRS for p in rel.parts[:-1]):
             continue                             # our CSVs/JSONs output tree

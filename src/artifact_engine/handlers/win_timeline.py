@@ -31,6 +31,7 @@ from urllib.parse import unquote
 from artifact_engine.core.runner import HandlerSkip
 from artifact_engine.handlers._lincommon import write_csv
 from artifact_engine.handlers._sqlite import connect_copy
+from artifact_engine.handlers._tables import walk_files
 from artifact_engine.handlers.win_liveresponse_velociraptor import _in_staging, _is_lolbin
 
 # ActivityType -> label (documented Windows Timeline values; unknowns kept as-is).
@@ -120,7 +121,8 @@ def _content(payload: str) -> str:
 
 
 def run(ctx) -> None:
-    dbs = [p for p in Path(ctx.evidence).rglob("ActivitiesCache.db") if p.is_file()]
+    dbs = [p for p in walk_files(Path(ctx.evidence))
+           if p.name.lower() == "activitiescache.db"]
     if not dbs:
         raise HandlerSkip("no ActivitiesCache.db")
 

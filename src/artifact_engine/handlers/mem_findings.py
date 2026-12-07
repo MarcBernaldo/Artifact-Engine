@@ -37,6 +37,7 @@ from artifact_engine.core import netclass
 from artifact_engine.core.runner import HandlerSkip
 from artifact_engine.handlers._indicators import load_indicators, match_labels
 from artifact_engine.handlers._lincommon import write_csv
+from artifact_engine.handlers._tables import find_table
 from artifact_engine.handlers.mem_yara import load_security
 
 _HIGH, _MED, _LOW = "high", "medium", "low"
@@ -127,11 +128,12 @@ def _read(base: Path, table: str) -> list[dict] | None:
 
     Volatility writes `-` and `N/A` for a value it could not read; here they are
     empty, so a rule never takes `-` for a path."""
-    for p in base.rglob(f"{table}.csv"):
-        with p.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-            return [{k: ("" if (v or "").strip() in _ABSENT else v) for k, v in r.items()}
-                    for r in csv.DictReader(fh)]
-    return None
+    p = find_table(base, table)
+    if p is None:
+        return None
+    with p.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+        return [{k: ("" if (v or "").strip() in _ABSENT else v) for k, v in r.items()}
+                for r in csv.DictReader(fh)]
 
 
 # The forms one Windows path takes in these tables: the kernel's device path,

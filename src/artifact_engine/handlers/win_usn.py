@@ -19,6 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from artifact_engine.core import procs
+from artifact_engine.handlers._tables import walk_files
 
 
 def _find_usn(evidence: Path) -> Path | None:
@@ -27,7 +28,8 @@ def _find_usn(evidence: Path) -> Path | None:
         for p in ext.iterdir():
             if p.is_file() and p.name.endswith("$J"):
                 return p
-    return next((p for p in evidence.rglob("*$J") if p.is_file()), None)
+    return next((p for p in walk_files(evidence)
+                 if p.name.lower().endswith("$j")), None)
 
 
 def _find_mft(usn: Path, evidence: Path) -> Path | None:

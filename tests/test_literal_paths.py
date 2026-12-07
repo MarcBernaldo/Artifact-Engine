@@ -20,8 +20,6 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "artifact_engine"
 # Where a glob pattern is built with an f-string, and why what it interpolates is
 # the engine's own name, not the evidence's.
 _INTERPOLATED_OK = {
-    "handlers/_tables.py": "a table name the caller passes (engine constant)",
-    "handlers/mem_findings.py": "a table name (engine constant)",
     "handlers/lin_logins.py": 'the log stem, "wtmp" or "btmp"',
     "handlers/lin_log_integrity.py": "a log name from the handler's own list",
 }
