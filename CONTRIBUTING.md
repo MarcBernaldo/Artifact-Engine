@@ -56,6 +56,16 @@ the code you just saved. The loop, in order:
    | tests on 3.10 | the same suite in `.venv310/` | 2-3 min |
    | real cases | only with `--real`, see below | minutes per case |
 
+   One test, `tests/test_end_to_end.py`, runs the whole pipeline (hashing,
+   extraction, detection, parsing, consolidation, the graph) over an invented
+   case with two machines, with no downloaded tool, as CI has it. To look at that
+   case yourself:
+
+   ```sh
+   python tests/synthetic_case.py C:\Temp\demo-case
+   aeng run -p C:\Temp\demo-case
+   ```
+
 4. **Run it on evidence** when the change alters what is parsed, the names of
    tables or the consolidated outputs. The suite is synthetic and cannot say what
    a real acquisition does:

@@ -502,9 +502,12 @@ stay on 3.10, set `parse_processes: false` and raise `max_workers`. Then run aga
 
 **Results did not change after `aeng update`.** Run the case with `--force`.
 
-**A parser is skipped.** That machine does not have the artifact it reads, or its
-tool is missing: `aeng setup` installs what is missing, and the run log says
-which.
+**A parser is skipped.** That machine does not have the artifact it reads, or the
+tool or library it needs is not installed (YARA, Volatility, Hayabusa, ...).
+
+**A parser ends in error with `binary not found`.** The tool its manifest runs
+directly (LECmd, JLECmd, RECmd for some registry parsers, ...) is not installed.
+Either way, `aeng setup` installs what is missing, and the run log says which.
 
 **Reporting a bug.** Issues are public, so replace real host names, users, IPs,
 domains and paths with placeholders (`HOST-01`, `jdoe`, `10.0.0.5`,
