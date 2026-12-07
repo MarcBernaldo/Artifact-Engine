@@ -594,13 +594,37 @@ browser; the `.xlsx` is hardly used.
 ### AE-055 · aplazada · web_metrics CSV export named after a removed table
 - 2026-11-05: still `web_ip_stats`.
 
-### AE-058 · pendiente · A local process for developing and testing the tool
+### AE-058 · hecha · A local process for developing and testing the tool
 - 2026-11-11: asked by the user in the review session, scope still to be agreed.
   Today: pytest + ruff by hand, the hooks at commit, the py310-venv and
   verify-real-cases skills, CI after the push. Candidates: one command that runs
   what CI runs (ruff, pytest on 3.13 and 3.10, the atlas check) before a push; a
   synthetic case built by a script so the whole pipeline runs end to end with no
   real evidence; the procedure written down in CONTRIBUTING.md.
+- 2026-11-13: `scripts/check.py` and the CONTRIBUTING procedure, in v0.7.199.
+- 2026-12-07: done in v0.7.220: `tests/synthetic_case.py` (a UAC archive and a
+  KAPE folder, invented) and `tests/test_end_to_end.py`, which runs `aeng run`
+  over it twice with an empty `tools_dir` and only the git-tracked assets, as CI
+  has them (~10 s). Each of its six guarantees proven by undoing it (hash, a Linux
+  flag, a Windows flag, `brute_success`, the `.done` marker; a parser error by the
+  first draft, below).
+- 2026-12-07: on 3.10 the test failed 3 runs in 6: handlers walking the machine
+  folder with `rglob` (`find_table`, `live_response`, the web drop fallback,
+  `win_timeline`, `win_usn`, `mem_findings._read`) entered `CSVs/.work_*`
+  folders other parsers were removing. They go through `_tables.walk_files`
+  (`os.walk`) or, for `live_response`, an `os.walk` of its own that also skips
+  `[root]`; proven by undoing each caller on 3.10 and 3.13; 10 of 10 after.
+  Left: `core/memory.py` and `memory_os.py` `rglob` over CSVs/ after the parse
+  phase (not concurrent, unconfirmed).
+
+### AE-136 · pendiente · A missing tool with nothing to read is an error
+- 2026-12-07: found by AE-058's first draft. A command parser whose binary is
+  absent ends in `error` (`runner._run_command`), and its `requires` is often a
+  folder every machine has: a KAPE collection with a `Users` folder and no EZ
+  tools gets 4 errors (RECmd UserAssist/RunMRU, LECmd, JLECmd) even with no
+  NTUSER.DAT, `.lnk` or Jump List in it. The handler parsers skip instead
+  (`HandlerSkip`: YARA, Volatility, Hayabusa...). Decide with the user: an error
+  only when the tool's own input is present, or a missing tool always a skip.
 
 ### AE-056 · hecha · Documentation for the person using the tool
 - 2026-11-11: the README (916 lines) serves the user, the contributor and the

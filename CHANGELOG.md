@@ -5,6 +5,34 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.220 — 2026-12-07
+
+A test that runs the whole pipeline over an invented case (AE-058), and the race
+it found on Python 3.10.
+
+- **Fixed: a parser could end in error on Python 3.10 for no reason in the
+  evidence.** A handler that looked for another parser's table, a UAC
+  live_response folder or its own files walked the machine folder with `rglob`,
+  into the engine's output, where the parsers running alongside create and remove
+  their `.work_*` folders. On 3.10 a folder removed mid-walk raised, and the
+  parser (the Sigma and execution hunts, the Linux exfil and memory findings, and
+  others) ended in error; the next run usually passed. These walks now skip the
+  engine's output and any folder that is gone. Most handler parsers (82 of 95
+  modules import a changed helper) run again once.
+
+- `tests/synthetic_case.py` builds a case with a UAC archive of a Linux web server
+  and a KAPE folder of a Windows workstation: an SSH brute force that worked, a
+  scanner, a wiped shell history, a second UID 0 account and a hidden scheduled
+  task. Every name and address is invented.
+- `tests/test_end_to_end.py` runs `aeng run` over it twice with no downloaded tool,
+  as CI does, and checks the original hashed and untouched, no parser error, each
+  finding in its table, the panels and the graph written, and nothing re-parsed
+  the second time. On 3.10 it failed one run in two until the fix above.
+- The guide said a missing tool always makes a parser skip; a parser whose
+  manifest runs the tool directly ends in error (`binary not found`). Said so.
+- AE-117 measured and dropped: re-running the skips costs about 8 s on a memory
+  case and under 1 s on a disk case; caching them risks hiding a missing tool.
+
 ## v0.7.219 — 2026-12-02
 
 The documentation says what a reader needs and stops. No code changed.
