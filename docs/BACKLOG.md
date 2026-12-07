@@ -507,11 +507,22 @@ browser; the `.xlsx` is hardly used.
 - 2026-11-05: linux.elfs and linux.malfind fail inside Volatility on two images;
   reported, no fix.
 
-### AE-117 · pendiente · A handler skip is re-run on every run
+### AE-117 · descartada · A handler skip is re-run on every run
 - 2026-11-18: a skip writes no marker, so it is dispatched again each run. A
   memory case: 113 of 441 tasks, every run, with the other 328 cached. Measure
   what they cost (a Volatility start each?) before deciding to cache them under
   the fingerprint and asset digest, as AE-033 proposed.
+- 2026-12-07 measured: over every local run.json, 373 handler skips cost 196 s of
+  worker CPU in all ("artifact missing" costs nothing since AE-111). A cached
+  re-run of the memory case takes 11.6 s, 9.4 s of it parsing; its 111 skips
+  are ~71 s of CPU across the pools, ~8 s of wall, almost all Volatility
+  plugins started only to say the Windows build is unsupported. Disk cases:
+  under 1 s. Caching them means editing `runner` (a full re-parse) and telling
+  an evidence skip from an environment one (tool missing, Volatility version,
+  symbols): one cached wrongly is a silent gap until `--force`. User: dropped.
+  Kept for the next edit of `lin_yara`: `run` compiles every rule (~4.5 s)
+  before it looks for a folder to scan; check the targets first (it re-runs
+  the YARA parsers that import it, so not alone).
 
 ### AE-118 · hecha · A timeout's tree survives when a descendant is being created
 - 2026-11-18: `tests/test_memory.py::test_a_timeout_ends_the_process_a_launcher_started`
