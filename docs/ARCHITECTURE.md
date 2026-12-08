@@ -205,6 +205,16 @@ handler: "artifact_engine.handlers.<module>:<func>"     # (b) Python
 Placeholders: `{binary} {evidence} {out} {tools} {assets} {machine}`. A bad
 manifest is logged and skipped. `requires` paths are relative to the volume root.
 
+The scheduler answers two skips in the parent, without a worker:
+- a missing `requires`;
+- a command parser whose binary is absent and whose volume holds none of the
+  files `core/toolinputs.py` lists for it.
+
+Otherwise a missing binary is the worker's `binary not found` error. The list
+lives outside the manifests because a new manifest field changes `models.py`,
+which about 55 of the 95 handler modules reach in their fingerprinted import
+closure.
+
 `source`, `kind`, `provides` and `outputs` are documentary and outside
 `parser_fingerprint`: changing them re-parses nothing. Order comes only from
 `depends_on`.

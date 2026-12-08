@@ -26,9 +26,10 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolE
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, dataclass
 from itertools import zip_longest
+from pathlib import Path
 
 from artifact_engine.config import Config
-from artifact_engine.core import asset_state, console_groups, procs, retired, runner
+from artifact_engine.core import asset_state, console_groups, procs, retired, runner, toolinputs
 from artifact_engine.core.detector import Machine, Volume
 from artifact_engine.core.memory import POINTER as MEMORY_POINTER
 from artifact_engine.core.progress import Progress
@@ -302,6 +303,28 @@ def _skipped_missing(t: _Task) -> runner.ParserRun:
     return runner.ParserRun(t.parser.id, t.volume.name, "skipped", 0.0, "artifact missing")
 
 
+def _nothing_for_missing_tool(t: _Task, tools_dir) -> bool:
+    """A parser whose tool is not installed, on a volume holding none of the files
+    that tool reads (`toolinputs`): nothing went unread, so it is a skip, not the
+    worker's `binary not found` error. Unlisted parsers, a tool that is there, or
+    a tree that cannot be looked at go to the worker, which answers as before."""
+    p = t.parser
+    if not (p.command and p.tool and p.id in toolinputs.INPUTS):
+        return False
+    try:
+        if (Path(tools_dir) / p.tool.binary).is_file():
+            return False
+        return not toolinputs.holds_input(t.volume.path, p.id)
+    except OSError:                  # a folder it may not list: the worker's error
+        return False
+
+
+def _skipped_no_tool(t: _Task) -> runner.ParserRun:
+    return runner.ParserRun(t.parser.id, t.volume.name, "skipped", 0.0,
+                            f"{t.parser.tool.binary} not installed, and nothing here "
+                            "for it to read")
+
+
 # Module-level worker so it is picklable for the process pool. Returns the
 # machine index alongside the result so the parent can update progress/state.
 def _run_task(payload):
@@ -493,6 +516,11 @@ class _Pass:
                 # writes no marker, so it changes nothing its dependents read. A
                 # pending task keeps the worker's order -- its own marker first.
                 self.account(t, _skipped_missing(t))
+                missing += 1
+                continue
+            if key not in self.pending_keys and _nothing_for_missing_tool(
+                    t, self.cfg.tools_dir):
+                self.account(t, _skipped_no_tool(t))      # AE-136; no marker either
                 missing += 1
                 continue
             to_run.append(t)

@@ -122,6 +122,18 @@ def test_the_windows_finding_reaches_its_table(run):
     db = _db(run, sc.WINDOWS_HOST)
     flagged = _rows(db, "select task, hidden from art_tasks where suspicious = 'yes'")
     assert flagged == [("\\Updater", "yes")]
+    cradle = _rows(db, "select user, reason from art_consolehost where suspicious = 'yes'")
+    assert cradle == [("jdoe", "download_cradle")]
+
+
+def test_a_tool_with_nothing_to_read_is_a_skip_not_an_error(run):
+    # HOST-02 has Users/, with no .lnk, Jump List or NTUSER.DAT, and no tool is installed.
+    runs = json.loads(next(run["case"].rglob(f"{sc.WINDOWS_HOST}_kape/C/run.json"))
+                      .read_text(encoding="utf-8"))["runs"]
+    got = {r["parser_id"]: (r["status"], r["detail"]) for r in runs}
+    for pid in ("art_lnk", "art_jumplist", "art_reg_userassist", "art_reg_run_mru"):
+        status, detail = got[pid]
+        assert status == "skipped" and "nothing here for it to read" in detail, (pid, detail)
 
 
 def test_the_panels_and_the_graph_are_written(run):
