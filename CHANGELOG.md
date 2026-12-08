@@ -5,6 +5,19 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.221 — 2026-12-08
+
+A missing tool is an error only when there was something for it to read (AE-136).
+
+- Some parsers that run an external tool (LNK, Jump Lists, UserAssist, RunMRU,
+  Prefetch, Recycle Bin) start on any machine with a `Users`, prefetch or Recycle
+  Bin folder. With their tool not installed they ended in error even when the
+  folder held nothing for it, and the run reported errors with nothing missed.
+  They are now skipped in that case, and remain an error when the files are there.
+- The end-to-end case has a `Users` folder again, with jdoe's PowerShell history,
+  and checks those four are skipped with no tool installed.
+- Nothing is re-parsed.
+
 ## v0.7.220 — 2026-12-07
 
 A test that runs the whole pipeline over an invented case (AE-058), and the race

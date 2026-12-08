@@ -617,7 +617,7 @@ browser; the `.xlsx` is hardly used.
   Left: `core/memory.py` and `memory_os.py` `rglob` over CSVs/ after the parse
   phase (not concurrent, unconfirmed).
 
-### AE-136 · pendiente · A missing tool with nothing to read is an error
+### AE-136 · hecha · A missing tool with nothing to read is an error
 - 2026-12-07: found by AE-058's first draft. A command parser whose binary is
   absent ends in `error` (`runner._run_command`), and its `requires` is often a
   folder every machine has: a KAPE collection with a `Users` folder and no EZ
@@ -625,6 +625,31 @@ browser; the `.xlsx` is hardly used.
   NTUSER.DAT, `.lnk` or Jump List in it. The handler parsers skip instead
   (`HandlerSkip`: YARA, Volatility, Hayabusa...). Decide with the user: an error
   only when the tool's own input is present, or a missing tool always a skip.
+- 2026-12-08: user: the first (an error only when there is something to read). Done
+  in v0.7.221.
+  - The six parsers that require a broad folder (LNK, Jump Lists, RECmd
+    UserAssist/RunMRU, Prefetch, Recycle Bin) list their tool's files in
+    `core/toolinputs.py`.
+  - The scheduler skips them in the parent when the tool is missing and none of
+    those files exists.
+  - The other 27 require their exact input file and keep the error.
+  - Nothing is re-parsed: `models` and `runner` are untouched.
+  - Review: `Path.glob` passes over a folder it may not list, so a profile with
+    its image's permissions read as empty and its `.lnk` became a skip. The
+    search walks itself (`toolinputs.holds_input`); an unlistable folder
+    leaves the task to the worker's error.
+  - Left, for the user: the opposite case. A handler parser skips when its tool or
+    library is missing even with its input present (Hindsight with browser
+    profiles, YARA, Volatility, RECmd's registry activity), so the run can end
+    complete with that evidence unread.
+
+### AE-137 · pendiente · Local additions to the detection lists in their own files
+- 2026-12-08: asked by the user (yes to the proposal). Editing `web_suspicious.txt`,
+  `suspicious_tools.txt`, `rmm_tools.yaml` or `lolbas.yaml` is a change to the
+  clone, so `aeng update` leaves the engine alone until it is stashed. Each list
+  reads a gitignored `<name>.local.<ext>` beside it as well, which updates never
+  touch, as `security_processes.local.txt` already does. Mind the asset digest:
+  editing a local file must re-run the parsers that read it.
 
 ### AE-056 · hecha · Documentation for the person using the tool
 - 2026-11-11: the README (916 lines) serves the user, the contributor and the
