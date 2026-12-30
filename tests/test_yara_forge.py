@@ -56,7 +56,8 @@ class _Resp:
     def __init__(self, content: bytes, tag: str):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("packages/extended/yara-rules-extended.yar", content)
+            # a fixed date: with the clock's, two builds a tick apart hash differently
+            zf.writestr(zipfile.ZipInfo("packages/extended/yara-rules-extended.yar"), content)
         self.content = buf.getvalue()
         self.history = [_Hop(f"https://github.com/YARAHQ/yara-forge/releases/download/{tag}/"
                              f"yara-forge-rules-extended.zip")]
