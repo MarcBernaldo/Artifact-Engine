@@ -650,7 +650,7 @@ browser; the `.xlsx` is hardly used.
     with it, a missing tool is an ordinary exception, an error: YARA (yara-python,
     rules), Volatility (Windows and Linux images), Hayabusa (EVTX), RECmd registry
     activity (user hives, SOFTWARE), Hindsight (a `History` or `places.sqlite`
-    under a user's AppData, six folders deep; a folder it cannot list counts).
+    under a user's AppData, ten folders deep; a folder it cannot list counts).
   - YARA compiled its rules before looking for targets; now after.
   - Re-parsed: those handlers' parsers only (`runner` and `models` untouched).
 - 2026-12-08: user, in passing: the native browser parser duplicates Hindsight;
@@ -659,6 +659,17 @@ browser; the `.xlsx` is hardly used.
   its two tables leave parsed cases. `alert_remote_access_domains` and the
   timeline's downloads read `art_browser_hindsight` (`type` `url` / `download`).
   Without hindsight.exe browser history is now an error, no longer read natively.
+
+### AE-139 · hecha · UAC 3.4+ process, route and ip6tables listings
+- 2026-12-30: issue 10, by the user. UAC 3.4.0 renamed two `ps` listings and put
+  the user first; 3.5.0 replaced `ip route show` by `table all` and moved ip6tables
+  to its own files (not in the issue; found comparing the artifacts of 3.3.0 and
+  3.5.0 with every file name the handlers read: nothing else changed). Done in
+  v0.7.223.
+  - `handlers/_uacps.py` reads both forms, told apart by file, never by line: a
+    numeric user would read as a PID.
+  - Checked against real `ps` and `ip route` output from WSL, and with synthetic
+    files. Left: a whole collection by UAC 3.5; no local case has one.
 
 ### AE-137 · pendiente · Local additions to the detection lists in their own files
 - 2026-12-08: asked by the user (yes to the proposal). Editing `web_suspicious.txt`,

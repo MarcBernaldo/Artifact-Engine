@@ -14,8 +14,8 @@ parties, and an implant has to lie in all three to stay hidden:
             the process's own claim.
 
 `container` names the runtime whose cgroup the process is in (kubepods,
-docker, libpod, containerd, crio, lxc), from UAC's `ps -axo pid,user,cgroup`;
-empty for a host process or when that listing is missing.
+docker, libpod, containerd, crio, lxc), from UAC's `ps` listing with
+cgroups (either form, `_uacps`); empty for a host process or without that listing.
 
 `lin_proc_anomalies` asks where a process runs FROM (memfd, staging dirs, hidden
 from ps). This asks whether its names agree, which catches the case that one
@@ -54,9 +54,11 @@ FLAGS
 from __future__ import annotations
 
 import re
+from collections.abc import Container
 from pathlib import Path
 
 from artifact_engine.handlers._lincommon import live_response, read_lines, read_text, root, write_csv
+from artifact_engine.handlers._uacps import cgroups
 from artifact_engine.handlers.lin_proc_anomalies import proc_link
 
 # Long enough to recognise a command, short enough that one process cannot make
@@ -207,26 +209,23 @@ def exe_by_pid(lr: Path) -> dict[str, str]:
     return out
 
 
-def container_by_pid(lr: Path) -> tuple[dict[str, str], set[str]]:
-    """(pid -> container runtime, every pid listed), from `ps -axo
-    pid,user,cgroup`; host processes are listed but have no runtime."""
+def container_by_pid(lr: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """(pid -> container runtime, every pid listed -> its parent if `ps` gave it),
+    from `ps` with cgroups; host processes are listed but have no runtime."""
     out: dict[str, str] = {}
-    listed: set[str] = set()
-    for ln in read_lines(lr / "process" / "ps_-axo_pid_user_cgroup.txt")[1:]:
-        parts = ln.split(None, 2)
-        if len(parts) < 3 or not parts[0].isdigit():
-            continue
-        listed.add(parts[0])
-        cgroup = parts[2].lower()
+    listed: dict[str, str] = {}
+    for pid, ppid, cgroup in cgroups(lr):
+        listed[pid] = ppid
+        cgroup = cgroup.lower()
         for runtime in _RUNTIMES:
             if runtime in cgroup:
-                out[parts[0]] = runtime
+                out[pid] = runtime
                 break
     return out, listed
 
 
 def inherit(pid: str, ppid: dict[str, str], containers: dict[str, str],
-            listed: set[str]) -> str:
+            listed: Container[str]) -> str:
     """The container of a process `ps` did not list: that of the nearest parent
     it did. A process started after `ps` ran is in its parent's cgroup unless it
     moved, and the parent is what `ps` saw. One `ps` listed is the answer, even
@@ -258,7 +257,7 @@ def run(ctx) -> None:
     exes = exe_by_pid(lr)
     containers, listed = container_by_pid(lr)
     status = {d.name: read_status(d / "status.txt") for d in pids}
-    ppid = {pid: st.get("PPid", "") for pid, st in status.items()}
+    ppid = {pid: st.get("PPid") or listed.get(pid, "") for pid, st in status.items()}
     rows: list[list] = []
 
     for d in pids:
@@ -300,7 +299,7 @@ def run(ctx) -> None:
             dynamic and uid.isdigit() and int(uid) in _DYNAMIC)
         loud = {"argv0_bracketed", "comm_mismatch"} | (set() if elsewhere else {"uid_no_passwd"})
         rows.append([
-            pid, st.get("PPid", ""), users.get(uid, ""), uid, comm,
+            pid, ppid[pid], users.get(uid, ""), uid, comm,
             argv[0] if argv else "", " ".join(argv)[:_CMDLINE_CHARS], raw_exe,
             st.get("State", ""), container, "+".join(flags),
             "yes" if loud.intersection(flags) else "",

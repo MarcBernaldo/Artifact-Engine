@@ -4,8 +4,8 @@ Output: art_process_network.csv (see `_procnet`).
 From UAC's live response, joined by PID: sockets from `ss` (or `netstat`
 without it) -- a socket shared by several processes is one row per process --,
 user, start time and command line from `ps` (the start in UTC too when the
-acquisition names the host's zone), parent and exe from
-`/proc/<pid>/`, and the exe's MD5/SHA1 from `hash_executables`. A process with
+acquisition names the host's zone), parent (`ps` where
+`/proc` has none) and exe from `/proc/<pid>/`, and the exe's MD5/SHA1 from `hash_executables`. A process with
 no socket is one row of its own, so this is the host's process table too: the
 `processes` and `network_connections` tables it replaced are gone (v0.7.162).
 The same table and columns as from Velociraptor or a memory image.
@@ -23,6 +23,7 @@ from artifact_engine.core.runner import HandlerSkip
 from artifact_engine.handlers import _procnet
 from artifact_engine.handlers._lincommon import live_response, read_lines, write_csv
 from artifact_engine.handlers._syslogtime import host_zone
+from artifact_engine.handlers._uacps import processes
 from artifact_engine.handlers._webcommon import Geo
 from artifact_engine.handlers.lin_hashes import _load as load_hashes
 from artifact_engine.handlers.lin_proc_identity import exe_by_pid, pid_dirs, read_status
@@ -31,10 +32,6 @@ _DELETED = " (deleted)"
 
 # users:(("mariadbd",pid=1557,fd=111),("x",pid=2,fd=3))
 _PROC_RE = re.compile(r'\("([^"]+)",pid=(\d+)')
-
-# `ps -axo pid,user,lstart,args`: lstart is a fixed 5-token date,
-#   PID USER  Www Mmm DD HH:MM:SS YYYY  COMMAND...
-_LSTART_TOKENS = 5
 
 
 def lstart_utc(started: str, zone: ZoneInfo | None) -> str:
@@ -59,17 +56,6 @@ def lstart_local(started: str) -> str:
             .strftime("%Y-%m-%d %H:%M:%S")  # noqa: DTZ007 - local on purpose
     except ValueError:
         return started
-
-
-def _parse_ps_lstart(lines: list[str], rows: list[list]) -> None:
-    for ln in lines:
-        parts = ln.split()
-        if len(parts) < _LSTART_TOKENS + 3 or not parts[0].isdigit():
-            continue  # skips the header (PID is non-numeric there)
-        pid, user = parts[0], parts[1]
-        started = " ".join(parts[2:2 + _LSTART_TOKENS])
-        command = " ".join(parts[2 + _LSTART_TOKENS:])
-        rows.append([pid, user, started, command])
 
 
 def _split_host_port(token: str) -> tuple[str, str]:
@@ -130,8 +116,12 @@ def run(ctx) -> None:
         _parse_netstat(read_lines(net / "netstat_-anp.txt"), raw)
         kind = "netstat" if raw else "ps"
 
-    ps: list[list] = []
-    _parse_ps_lstart(read_lines(lr / "process" / "ps_-axo_pid_user_lstart_args.txt"), ps)
+    ps = processes(lr)
+    if not ps and (lr / "process").is_dir() and getattr(ctx, "log", None):
+        # An empty read and a renamed file look the same: UAC 3.4 renamed it once.
+        ctx.log.warning("[!] art_process_network: no `ps` listing with start times that this "
+                        "version reads in live_response/process; users, start times and command "
+                        "lines are missing")
     exes = exe_by_pid(lr)
     hashes = Path(ctx.evidence) / "hash_executables"
     md5 = load_hashes(hashes / "hash_executables.md5")
@@ -139,14 +129,14 @@ def run(ctx) -> None:
 
     zone = host_zone(Path(ctx.evidence))
     procs: dict[str, dict] = {}
-    for pid, user, started, command in ps:
-        procs[pid] = {"user": user, "start_local": lstart_local(started),
+    for pid, ppid, user, started, command in ps:
+        procs[pid] = {"user": user, "ppid": ppid, "start_local": lstart_local(started),
                       "start_utc": lstart_utc(started, zone), "command_line": command,
                       "process": Path(command.split(" ", 1)[0]).name if command else ""}
     for d in pid_dirs(lr / "process" / "proc"):
         st = read_status(d / "status.txt")
         p = procs.setdefault(d.name, {})
-        p["ppid"] = st.get("PPid", "")
+        p["ppid"] = st.get("PPid") or p.get("ppid", "")
         p["process"] = st.get("Name") or p.get("process", "")
     for pid, exe in exes.items():
         path = exe.removesuffix(_DELETED).strip()

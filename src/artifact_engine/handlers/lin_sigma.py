@@ -23,7 +23,7 @@ logged EXECVE, which the measured hosts never had. Since v0.7.166 they also run
 over a `process` table of what the host DID run, with the rows marked by source:
 each command of every shell history (`art_shell_history`; a line is split into the
 commands it chains with `|`, `;`, `&&`, `||`) and each process UAC's `ps`
-captured (`processes`, with its parent from `/proc`). Only those rules read that
+captured (`processes`, with its parent from `/proc`, else from `ps`). Only those rules read that
 table: the keyword and auditd-record rules never see a typed command -- nor do
 the `informational` ones, which SigmaHQ marks as context, not alerts: on a
 four-host UAC case they were 95 of 167 new rows, every `rm` a "File Deletion". A history
@@ -55,7 +55,6 @@ from artifact_engine.core.sigma_engine import CUSTOM_SIGMA, _retable, _run_rule,
 from artifact_engine.core.sigma_prefilter import Gate, necessary
 from artifact_engine.handlers._lincommon import (
     live_response,
-    read_lines,
     root,
     sort_rotations,
     tail_lines,
@@ -64,9 +63,9 @@ from artifact_engine.handlers._lincommon import (
 from artifact_engine.handlers._procnet import _NO_PEER
 from artifact_engine.handlers._syslogtime import Clock
 from artifact_engine.handlers._tables import find_table
+from artifact_engine.handlers._uacps import processes
 from artifact_engine.handlers.lin_bash import iter_history_timed
 from artifact_engine.handlers.lin_proc_identity import exe_by_pid, pid_dirs, read_status
-from artifact_engine.handlers.lin_process_network import _parse_ps_lstart
 
 # The fork's rules/linux as `aeng update` mirrors them (core/downloader.DISK_LINUX_DIR).
 DISK_LINUX_DIR = "sigma_disk_linux"
@@ -345,13 +344,13 @@ def _process_rows(base, evidence) -> list[dict]:
     lr = live_response(evidence)
     if lr is None:
         return rows
-    ps: list[list] = []
-    _parse_ps_lstart(read_lines(lr / "process" / "ps_-axo_pid_user_lstart_args.txt"), ps)
+    ps = processes(lr)
     exes = {pid: exe.removesuffix(_DELETED).strip() for pid, exe in exe_by_pid(lr).items()}
-    ppid = {d.name: read_status(d / "status.txt").get("PPid", "")
-            for d in pid_dirs(lr / "process" / "proc")}
-    cmd = {pid: command for pid, _user, _started, command in ps}
-    for pid, user, started, command in ps:
+    ppid = {p.pid: p.ppid for p in ps}
+    for d in pid_dirs(lr / "process" / "proc"):
+        ppid[d.name] = read_status(d / "status.txt").get("PPid") or ppid.get(d.name, "")
+    cmd = {p.pid: p.command for p in ps}
+    for pid, _ppid, user, started, command in ps:
         parent = ppid.get(pid, "")
         rows.append({"_src": "processes", "timestamp": _lstart(started), "User": user,
                      "Image": exes.get(pid) or _image(command), "CommandLine": command,

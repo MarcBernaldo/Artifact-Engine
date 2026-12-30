@@ -13,10 +13,11 @@ from pathlib import Path
 
 from artifact_engine.core.runner import HandlerSkip
 from artifact_engine.handlers import _exfil
-from artifact_engine.handlers._lincommon import live_response, read_lines, root, write_csv
+from artifact_engine.handlers._lincommon import live_response, root, write_csv
 from artifact_engine.handlers._syslogtime import host_zone
+from artifact_engine.handlers._uacps import processes
 from artifact_engine.handlers.lin_bash import iter_history_timed
-from artifact_engine.handlers.lin_process_network import _parse_ps_lstart, lstart_utc
+from artifact_engine.handlers.lin_process_network import lstart_utc
 
 
 def _lines(ctx):
@@ -24,11 +25,9 @@ def _lines(ctx):
         yield f"{shell}_history", user, cmd, when
     lr = live_response(Path(ctx.evidence))
     if lr:
-        ps: list[list] = []
-        _parse_ps_lstart(read_lines(lr / "process" / "ps_-axo_pid_user_lstart_args.txt"), ps)
         zone = host_zone(Path(ctx.evidence))
-        for pid, user, started, command in ps:
-            yield "uac_process", f"pid {pid} {user}", command, lstart_utc(started, zone)
+        for p in processes(lr):
+            yield "uac_process", f"pid {p.pid} {p.user}", p.command, lstart_utc(p.started, zone)
 
 
 def run(ctx) -> None:
