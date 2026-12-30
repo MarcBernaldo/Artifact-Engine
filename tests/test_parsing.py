@@ -590,21 +590,40 @@ def test_handler_sum_recovers_the_copy_not_the_logged_path(tmp_path, monkeypatch
     assert str(sum_dir) not in " ".join(rec[0])
 
 
-def test_handler_hayabusa_skips_without_binary(tmp_path):
-    """No hayabusa binary in tools/ -> clean skip (doesn't require the tool)."""
+def test_handler_hayabusa_without_binary_errs_only_with_logs(tmp_path):
+    """No hayabusa in tools/: event logs left unread are an error (AE-138); with
+    none, there was nothing to read and it is a skip."""
     from artifact_engine.core.runner import HandlerSkip
     from artifact_engine.handlers import win_eventlogs_hayabusa
+    ctx = _ctx(tmp_path, tmp_path / "CSVs")                   # tools = tmp_path (no hayabusa/)
+    with pytest.raises(HandlerSkip, match="no EVTX logs"):
+        win_eventlogs_hayabusa.run(ctx)
     logs = tmp_path / "Windows" / "System32" / "winevt" / "Logs"
     logs.mkdir(parents=True)
     (logs / "Security.evtx").write_bytes(b"ElfFile\x00")     # presence only
-    ctx = _ctx(tmp_path, tmp_path / "CSVs")                   # tools = tmp_path (no hayabusa/)
-    try:
+    with pytest.raises(RuntimeError, match="hayabusa not installed"):
         win_eventlogs_hayabusa.run(ctx)
-        raised = False
-    except HandlerSkip:
-        raised = True
-    assert raised
     assert not (tmp_path / "CSVs" / "alert_hayabusa_timeline.csv").exists()
+
+
+def test_event_logs_that_cannot_be_listed_are_not_no_event_logs(tmp_path, monkeypatch):
+    """AE-138: a folder that cannot be listed may hold logs; it is no skip."""
+    import os
+
+    from artifact_engine.handlers import win_eventlogs_hayabusa
+    (tmp_path / "Windows" / "System32" / "winevt" / "Logs").mkdir(parents=True)
+
+    def denied(real):
+        def call(path="."):
+            if os.path.basename(os.fspath(path)) == "Logs":
+                raise PermissionError(13, "denied", os.fspath(path))
+            return real(path)
+        return call
+
+    monkeypatch.setattr(os, "scandir", denied(os.scandir))
+    monkeypatch.setattr(os, "listdir", denied(os.listdir))
+    with pytest.raises(PermissionError):
+        win_eventlogs_hayabusa.run(_ctx(tmp_path, tmp_path / "CSVs"))
 
 
 def test_handler_hayabusa_names_a_binary_that_is_not_executable(tmp_path):

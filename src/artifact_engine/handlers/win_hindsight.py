@@ -15,11 +15,13 @@ Times are UTC (`-t UTC`), cut to the second. `user` is the profile folder the
 browser profile is under. A value longer than `_MAX` characters (a Local Storage
 blob can be half a megabyte) is cut, saying how much was left out.
 
-art_browser keeps its own history and downloads tables, read natively.
+This is the one browser table: art_browser, which read history and downloads
+natively, is off since v0.7.222 (data/disabled_parsers/).
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sqlite3
@@ -137,13 +139,51 @@ def _rows(db: Path, users: Path) -> list[list]:
     return out
 
 
+# A browser profile's own file: Chromium's `History`, Firefox's `places.sqlite`. Each
+# sits a few folders below a profile's AppData (Local/Google/Chrome/User Data/
+# Default/History is five; a Microsoft Store Firefox, nine), so the search stops at
+# _PROFILE_DEPTH.
+_PROFILE_FILES = frozenset({"history", "places.sqlite"})
+_PROFILE_DEPTH = 10
+
+
+def _raise(e: OSError) -> None:
+    raise e
+
+
+def has_browser_profile(users: Path) -> bool:
+    """True if some user's AppData holds a browser profile Hindsight reads.
+
+    A folder that cannot be listed counts as one: it may hide a profile, and the
+    answer decides whether a missing hindsight.exe is an error or a skip."""
+    for user in users.iterdir():
+        appdata = user / "AppData"
+        if not appdata.is_dir():
+            continue
+        try:
+            for top, dirs, files in os.walk(appdata, onerror=_raise):
+                if any(f.lower() in _PROFILE_FILES for f in files):
+                    return True
+                if len(Path(top).relative_to(appdata).parts) >= _PROFILE_DEPTH:
+                    dirs[:] = []
+        except OSError:
+            return True
+    return False
+
+
 def run(ctx) -> None:
     users = Path(ctx.evidence) / "Users"
     if not users.is_dir():
         raise HandlerSkip("no Users folder")
     tool = Path(ctx.tools) / TOOL
     if not tool.is_file():
-        raise HandlerSkip("hindsight.exe not installed (run 'aeng setup')")
+        # Profiles there go unread: an error, like any missing tool with evidence
+        # (AE-138). None: nothing was lost.
+        if has_browser_profile(users):
+            raise RuntimeError("hindsight.exe not installed (run 'aeng setup'), and "
+                               "this machine has browser profiles")
+        raise HandlerSkip("hindsight.exe not installed (run 'aeng setup'), and no "
+                          "browser profile here")
     work = Path(tempfile.mkdtemp(prefix="aeng_hindsight_"))
     try:
         rc, said, err = procs.run([str(tool), "-i", str(users), "-o", str(work / "hindsight"),

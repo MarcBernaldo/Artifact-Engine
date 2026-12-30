@@ -176,9 +176,11 @@ def _ntuser_rows(user: str, main: list[dict], detail: dict[str, list[dict]], acc
 
 
 def _exe(ctx) -> Path:
+    """RECmd. Asked for once the hives are known to be there: missing, they go
+    unread, so it is an error, not a skip (AE-138)."""
     exe = Path(ctx.tools) / _RECMD
     if not exe.is_file():
-        raise HandlerSkip("RECmd not installed (run 'aeng setup')")
+        raise RuntimeError("RECmd not installed (run 'aeng setup')")
     return exe
 
 
@@ -186,13 +188,13 @@ def run(ctx) -> None:
     users_dir = Path(ctx.evidence) / "Users"
     if not users_dir.is_dir():
         raise HandlerSkip("no Users folder")
-    exe = _exe(ctx)
     assets = Path(ctx.assets) / "recmd"
     ntusers = [p / "NTUSER.DAT" for p in sorted(users_dir.iterdir())
                if p.is_dir() and (p / "NTUSER.DAT").is_file()]
     classes = any(users_dir.glob("*/AppData/Local/Microsoft/Windows/UsrClass.dat"))
     if not ntusers and not classes:
         raise HandlerSkip("no user hives")
+    exe = _exe(ctx)
     acc: dict[str, list] = {"compat": [], "mui": [], "feature": [], "dialog": [], "recent": []}
     with ThreadPoolExecutor(max_workers=_AT_ONCE) as pool:
         got = list(pool.map(lambda h: _recmd(exe, h, assets / _USER_BATCH, ctx.log), ntusers))

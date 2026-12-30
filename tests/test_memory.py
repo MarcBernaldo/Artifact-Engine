@@ -298,9 +298,10 @@ def test_a_plugin_that_finds_nothing_writes_nothing(fake_vol, tmp_path):
     assert not any(out.iterdir())
 
 
-def test_no_volatility_is_a_skip_that_says_how_to_get_it(fake_vol, tmp_path, monkeypatch):
+def test_no_volatility_is_an_error_that_says_how_to_get_it(fake_vol, tmp_path, monkeypatch):
+    """The image is there and goes unread: an error, not a skip (AE-138)."""
     monkeypatch.setattr(V, "vol_command", lambda: None)
-    with pytest.raises(HandlerSkip, match="Volatility 3 is not installed"):
+    with pytest.raises(RuntimeError, match="Volatility 3 is not installed"):
         V.run_plugin(_ctx(fake_vol, tmp_path / "out"), "ok", "mem_t")
 
 

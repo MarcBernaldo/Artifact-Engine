@@ -69,11 +69,43 @@ def _ctx(tmp_path, tools):
                          log=logging.getLogger("aeng.test"))
 
 
-def test_no_users_folder_or_no_tool_is_a_skip(tmp_path):
+def test_no_users_folder_or_no_tool_and_no_profile_is_a_skip(tmp_path):
     with pytest.raises(HandlerSkip):
         H.run(_ctx(tmp_path, tmp_path / "tools"))
-    (tmp_path / "C" / "Users").mkdir(parents=True)
+    (tmp_path / "C" / "Users" / "jdoe" / "AppData" / "Local" / "Temp").mkdir(parents=True)
     with pytest.raises(HandlerSkip, match="aeng setup"):
+        H.run(_ctx(tmp_path, tmp_path / "tools"))
+
+
+@pytest.mark.parametrize("profile", [
+    "AppData/Local/Google/Chrome/User Data/Default/History",
+    "AppData/Local/Microsoft/Edge/User Data/Profile 1/History",
+    "AppData/Roaming/Opera Software/Opera Stable/History",
+    "AppData/Roaming/Mozilla/Firefox/Profiles/abcd.default-release/places.sqlite",
+    "AppData/Local/Packages/Mozilla.Firefox_x/LocalCache/Roaming/Mozilla/Firefox/Profiles/"
+    "ab.default-release/places.sqlite",
+])
+def test_no_tool_with_a_browser_profile_is_an_error(tmp_path, profile):
+    """AE-138: the profile goes unread, so the run must not call itself complete."""
+    f = tmp_path / "C" / "Users" / "jdoe" / profile
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"SQLite format 3\x00")
+    with pytest.raises(RuntimeError, match="hindsight.exe not installed"):
+        H.run(_ctx(tmp_path, tmp_path / "tools"))
+
+
+def test_an_appdata_that_cannot_be_listed_counts_as_a_profile(tmp_path, monkeypatch):
+    import os
+    (tmp_path / "C" / "Users" / "jdoe" / "AppData" / "Local").mkdir(parents=True)
+    real = os.scandir
+
+    def scandir(path="."):
+        if os.path.basename(os.fspath(path)) == "Local":
+            raise PermissionError(13, "denied", os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(RuntimeError, match="hindsight.exe not installed"):
         H.run(_ctx(tmp_path, tmp_path / "tools"))
 
 

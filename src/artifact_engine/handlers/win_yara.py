@@ -70,11 +70,11 @@ def _scan_roots(base: Path):
 
 
 def run(ctx) -> None:
-    rules = _compile_rules(ctx.assets, ctx.log)
     base = Path(ctx.evidence)
     roots = list(_scan_roots(base))
     if not roots:
         raise HandlerSkip("no target directory present")
+    rules = _compile_rules(ctx.assets, ctx.log)
 
     rows: list[list] = []
     seen: set[str] = set()

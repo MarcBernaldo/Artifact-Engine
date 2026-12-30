@@ -185,15 +185,20 @@ def test_every_hive_failing_is_an_error_not_an_empty_table(tmp_path, monkeypatch
         W.run(_ctx(vol, tmp_path))
 
 
-def test_without_recmd_or_hives_it_skips(tmp_path, monkeypatch):
+def test_without_recmd_the_hives_make_it_an_error_and_none_a_skip(tmp_path, monkeypatch):
+    """AE-138: hives left unread for want of RECmd are an error; no hives, a skip,
+    whether RECmd is there or not."""
     vol = _volume(tmp_path)
     _fake_recmd(monkeypatch, vol)
-    with pytest.raises(HandlerSkip, match="RECmd not installed"):
+    with pytest.raises(RuntimeError, match="RECmd not installed"):
         W.run(_ctx(vol, tmp_path, tools=tmp_path / "empty"))
+    with pytest.raises(RuntimeError, match="RECmd not installed"):
+        W.run_installed(_ctx(vol, tmp_path, tools=tmp_path / "empty"))
     empty = tmp_path / "bare"
     (empty / "Users" / "Public").mkdir(parents=True)
-    with pytest.raises(HandlerSkip, match="no user hives"):
-        W.run(_ctx(empty, tmp_path))
+    for tools in (None, tmp_path / "empty"):
+        with pytest.raises(HandlerSkip, match="no user hives"):
+            W.run(_ctx(empty, tmp_path, tools=tools))
 
 
 def test_an_install_date_is_a_date_and_anything_else_is_kept():

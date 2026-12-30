@@ -491,3 +491,46 @@ def test_a_disk_match_level_comes_from_the_rules_score(score, level):
     from artifact_engine.handlers.lin_yara import _level
     meta = {} if score is None else {"score": score}
     assert _level(SimpleNamespace(meta=meta)) == level
+
+
+@pytest.mark.parametrize("handler", ["win_yara", "lin_yara"])
+def test_the_rules_are_compiled_only_once_there_is_something_to_scan(tmp_path, handler,
+                                                                     monkeypatch):
+    """AE-117 / AE-138: no folder to scan is a skip that compiles nothing; with one,
+    rules that cannot be used leave it unscanned, which is an error."""
+    import importlib
+
+    from artifact_engine.core.runner import HandlerSkip, ParserContext
+    from artifact_engine.handlers import lin_yara
+
+    mod = importlib.import_module(f"artifact_engine.handlers.{handler}")
+    compiled = []
+
+    def unusable(assets, log):
+        compiled.append(assets)
+        raise RuntimeError("no compilable yara rules")
+
+    monkeypatch.setattr(lin_yara, "_compile_rules", unusable)
+    monkeypatch.setattr(mod, "_compile_rules", unusable, raising=False)
+    ev = tmp_path / "ev"
+    ev.mkdir()
+    ctx = ParserContext(evidence=ev, out=tmp_path / "out", tools=tmp_path,
+                        assets=tmp_path / "assets", machine_name="h", volume="C", log=None)
+    with pytest.raises(HandlerSkip, match="no target directory"):
+        mod.run(ctx)
+    assert compiled == []
+    (ev / ("ProgramData" if handler == "win_yara" else "[root]/tmp")).mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="no compilable yara rules"):
+        mod.run(ctx)
+
+
+def test_a_rule_set_that_cannot_be_used_is_an_error(tmp_path):
+    pytest.importorskip("yara")
+    from artifact_engine.handlers.lin_yara import _compile_rules
+
+    with pytest.raises(RuntimeError, match="no yara rules"):
+        _compile_rules(tmp_path, None)
+    (tmp_path / "yara").mkdir()
+    (tmp_path / "yara" / "bad.yar").write_text("rule {", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="no compilable yara rules"):
+        _compile_rules(tmp_path, None)

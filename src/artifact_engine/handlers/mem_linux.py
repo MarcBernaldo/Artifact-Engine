@@ -91,9 +91,9 @@ def run_plugin(ctx, plugin: str, table: str, timeout: int = _TIMEOUT,
     if not image.is_file():
         raise HandlerSkip(f"memory image {image.name} is not where the unit says")
     cmd = vol_command()
-    if cmd is None:
-        raise HandlerSkip("Volatility 3 is not installed "
-                          "(pip install volatility3, or put `vol` on PATH)")
+    if cmd is None:              # the image is there and goes unread: an error (AE-138)
+        raise RuntimeError("Volatility 3 is not installed "
+                           "(pip install volatility3, or put `vol` on PATH)")
     if table != _INFO and not kernel_found(unit):
         raise HandlerSkip(f"{_INFO} did not succeed on this image, so no plugin can read "
                           f"it -- its error says why")

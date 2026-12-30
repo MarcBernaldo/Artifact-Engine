@@ -86,13 +86,16 @@ def _externals_for(name: str, rel: str, ext: str) -> dict:
 
 
 def _compile_rules(assets: Path, log):
+    """The rule set, compiled. Called once there is something to scan: without
+    yara-python or a rule that compiles, that something goes unscanned, so each is
+    an error, not a skip (AE-138)."""
     try:
         import yara  # local: optional, only needed for this parser
     except ImportError as e:
-        raise HandlerSkip("yara-python not installed") from e
+        raise RuntimeError("yara-python not installed (pip install yara-python)") from e
     rule_dir = assets / "yara"
     if not rule_dir.is_dir():
-        raise HandlerSkip("no yara rules in assets/yara")
+        raise RuntimeError("no yara rules in assets/yara (run 'aeng setup')")
 
     # Recurse so downloaded sets (assets/yara/signature-base/) load too. Compile
     # each file alone first and keep only those that succeed (a single bad file
@@ -117,7 +120,7 @@ def _compile_rules(assets: Path, log):
         used.add(ns)
         ok[ns] = str(p)
     if not ok:
-        raise HandlerSkip("no compilable yara rules")
+        raise RuntimeError("no compilable yara rules")
     if log:
         log.debug(f"yara: {len(ok)} rule file(s) loaded, {len(skipped)} skipped")
         # A warning, not debug: a skipped file is rules the scan silently runs
@@ -129,7 +132,7 @@ def _compile_rules(assets: Path, log):
     try:
         return yara.compile(filepaths=ok, externals=_EXTERNALS)
     except yara.Error as e:
-        raise HandlerSkip(f"yara rules failed to compile: {e}") from e
+        raise RuntimeError(f"yara rules failed to compile: {e}") from e
 
 
 def _scan_roots(base: Path):
@@ -232,12 +235,12 @@ def _scan_one(rules, f: Path, rel: str, rows: list[list], seen: set[str]) -> Non
 
 
 def run(ctx) -> None:
-    rules = _compile_rules(ctx.assets, ctx.log)
     base = root(ctx.evidence)
     roots = list(_scan_roots(base))
     recovered = recovered_binaries(ctx.evidence)
     if not roots and not recovered:
         raise HandlerSkip("no target directory present")
+    rules = _compile_rules(ctx.assets, ctx.log)
 
     collector = _collector_tag_dirs(base)
     rows: list[list] = []

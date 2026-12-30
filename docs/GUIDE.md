@@ -502,14 +502,15 @@ stay on 3.10, set `parse_processes: false` and raise `max_workers`. Then run aga
 
 **Results did not change after `aeng update`.** Run the case with `--force`.
 
-**A parser is skipped.** That machine does not have the artifact it reads, or the
-tool or library it needs is not installed (YARA, Volatility, Hayabusa, ...).
+**A parser is skipped.** That machine does not have the artifact it reads.
 
-**A parser ends in error with `binary not found`.** The tool its manifest runs
-(LECmd, JLECmd, RECmd for some registry parsers, ...) is not installed **and**
-the machine has files for it, so they went unread. Without such files (a `Users`
-folder with no `.lnk`, for instance) the same parser is skipped instead, and the
-run stays complete. Either way, `aeng setup` installs what is missing.
+**A parser ends in error because a tool is missing.** The tool or library it needs
+(LECmd, JLECmd, RECmd, Hayabusa, Hindsight, YARA, Volatility, ...) is not
+installed **and** the machine has files for it, so they went unread. Without such
+files (a `Users` folder with no `.lnk`, a machine with no browser profile) the
+same parser is skipped instead, and the run stays complete. Either way,
+`aeng setup` installs what is missing (Volatility comes with
+`pip install -e ".[memory]"`).
 
 **Reporting a bug.** Issues are public, so replace real host names, users, IPs,
 domains and paths with placeholders (`HOST-01`, `jdoe`, `10.0.0.5`,
@@ -548,4 +549,6 @@ manifest format and the handler API are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 If a tool parser `requires` a folder most machines have, and its tool reads only
 some files in it, add those files to `core/toolinputs.py`. Then a machine without
-them is skipped when the tool is missing, rather than ending in error.
+them is skipped when the tool is missing, rather than ending in error. A handler
+does the same itself: it looks for its evidence first, raises `HandlerSkip` when
+there is none, and only then an ordinary exception if its tool is missing.

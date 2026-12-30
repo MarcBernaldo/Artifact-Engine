@@ -641,7 +641,24 @@ browser; the `.xlsx` is hardly used.
   - Left, for the user: the opposite case. A handler parser skips when its tool or
     library is missing even with its input present (Hindsight with browser
     profiles, YARA, Volatility, RECmd's registry activity), so the run can end
-    complete with that evidence unread.
+    complete with that evidence unread. Now AE-138.
+
+### AE-138 · hecha · A handler with evidence and no tool is an error
+- 2026-12-08: user: option A, the same rule as AE-136 for the handler parsers.
+  Done in v0.7.222.
+  - Each handler looks for its evidence first and raises `HandlerSkip` without it;
+    with it, a missing tool is an ordinary exception, an error: YARA (yara-python,
+    rules), Volatility (Windows and Linux images), Hayabusa (EVTX), RECmd registry
+    activity (user hives, SOFTWARE), Hindsight (a `History` or `places.sqlite`
+    under a user's AppData, six folders deep; a folder it cannot list counts).
+  - YARA compiled its rules before looking for targets; now after.
+  - Re-parsed: those handlers' parsers only (`runner` and `models` untouched).
+- 2026-12-08: user, in passing: the native browser parser duplicates Hindsight;
+  keep it in the repo, do not run it. Done in v0.7.222: `art_browser.yaml` moved to
+  `data/disabled_parsers/` (not loaded) and listed in `retired_parsers.yaml`, so
+  its two tables leave parsed cases. `alert_remote_access_domains` and the
+  timeline's downloads read `art_browser_hindsight` (`type` `url` / `download`).
+  Without hindsight.exe browser history is now an error, no longer read natively.
 
 ### AE-137 · pendiente · Local additions to the detection lists in their own files
 - 2026-12-08: asked by the user (yes to the proposal). Editing `web_suspicious.txt`,
@@ -743,6 +760,7 @@ browser; the `.xlsx` is hardly used.
   pinned hindsight.exe over Users, its timeline plus storage, extension, sync
   and service-worker records and the installed extensions in one table.
   art_browser stays (it reads the profiles natively). Open: whether to retire it.
+- 2026-12-08: off since v0.7.222, kept in the repo (AE-138).
 
 ### AE-133 · hecha · Registry persistence through RECmd, all the ASEPs
 - 2026-11-26: asked by the user: RECmd with an engine .reb, nothing left out,

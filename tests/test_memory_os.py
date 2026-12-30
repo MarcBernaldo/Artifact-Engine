@@ -395,3 +395,10 @@ def test_a_change_to_the_engines_plugin_reparses_what_runs_it():
     assert b"--artifact_engine.volplugins.aeng_linux--" in blob
     blob = runner._handler_closure("artifact_engine.handlers.mem_yara:run")
     assert b"--artifact_engine.volplugins.aeng_windows--" in blob
+
+
+def test_no_volatility_is_an_error_on_a_linux_image(unit, tmp_path, monkeypatch):
+    """The image is there and goes unread: an error, not a skip (AE-138)."""
+    monkeypatch.setattr(L, "vol_command", lambda: None)
+    with pytest.raises(RuntimeError, match="Volatility 3 is not installed"):
+        L.run_plugin(_ctx(unit, tmp_path / "out"), "ok", "art_linmem_info")

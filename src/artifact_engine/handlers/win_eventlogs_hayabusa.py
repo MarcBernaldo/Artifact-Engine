@@ -39,6 +39,7 @@ failure of a per-log run is still an error, as is a 101 from the other views.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
@@ -125,13 +126,13 @@ def _base64_log_by_log(evtx: list[Path], dest: Path, run_view) -> list[str]:
 
 
 def run(ctx) -> None:
-    exe = _find_exe(ctx.tools)
-    if exe is None:
-        raise HandlerSkip("hayabusa not installed (run 'aeng setup')")
-
     logs = ctx.evidence / "Windows" / "System32" / "winevt" / "Logs"
-    if not logs.is_dir() or not next(iter(logs.glob("*.evtx")), None):
+    # listdir, not glob: glob reads a folder it cannot list as an empty one
+    if not logs.is_dir() or not any(n.lower().endswith(".evtx") for n in os.listdir(logs)):
         raise HandlerSkip("no EVTX logs")
+    exe = _find_exe(ctx.tools)
+    if exe is None:              # event logs unread: an error, not a skip (AE-138)
+        raise RuntimeError("hayabusa not installed (run 'aeng setup')")
 
     ctx.out.mkdir(parents=True, exist_ok=True)
     # Resolved: hayabusa is started IN its own folder, so a relative tools dir handed
