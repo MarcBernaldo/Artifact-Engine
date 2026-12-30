@@ -5,6 +5,26 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.222 — 2026-12-30
+
+A parser with evidence and no tool is an error, also when it is a handler (AE-138),
+and one browser table instead of two.
+
+- **Changed: Hindsight, YARA, Volatility, Hayabusa and RECmd's registry activity
+  end in error when their tool or library is missing and the machine has
+  evidence for them.** They were skipped, and the run reported itself complete
+  with browser profiles, memory images, event logs or hives unread. With no such
+  evidence they are still skipped. YARA now looks for something to scan before
+  compiling its rules.
+- **Changed: `art_browser` is off.** `art_browser_hindsight` records the same
+  history and downloads, so `art_browser_history` and `art_browser_downloads` were
+  a second copy. Its handler stays in the repository (`data/disabled_parsers/`);
+  its tables are removed from cases parsed before. The remote-access domains
+  alert reads Hindsight's table: visits and downloads from every store it
+  recovers, and for a download both its address and the page it was started on.
+  The timeline's downloads read it too, with the file's path on disk.
+- Re-parsed: the parsers of those handlers and the remote-access domains alert.
+
 ## v0.7.221 — 2026-12-08
 
 A missing tool is an error only when there was something for it to read (AE-136).
