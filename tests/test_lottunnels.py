@@ -115,13 +115,16 @@ def test_remote_access_domains_from_browser_and_dns_cache(tmp_path):
     from artifact_engine.handlers import win_remote_access_domains as H
     assets = _assets(tmp_path)
     machine = tmp_path / "HOST-01"
-    _write(machine / "CSVs" / "Browser" / "art_browser_history.csv",
-           ["user", "browser", "profile", "url", "title", "visit_count", "last_visit_utc"],
-           [["jdoe", "chrome", "Default", "https://a1.tunnelx.example/x", "", 1, "2026-01-02 10:00:00"],
-            ["jdoe", "chrome", "Default", "https://a1.tunnelx.example/y", "", 1, "2026-01-03 10:00:00"],
-            ["jdoe", "chrome", "Default", "https://www.example.local/", "", 9, "2026-01-04 10:00:00"]])
-    _write(machine / "CSVs" / "Browser" / ".work_browser" / "art_browser_history.csv",
-           ["user", "url", "last_visit_utc"], [["jdoe", "https://b.tunnelx.example/", ""]])
+    _write(machine / "CSVs" / "Browser" / "art_browser_hindsight.csv",
+           ["timestamp_utc", "type", "user", "profile", "url", "title"],
+           [["2026-01-02 10:00:00", "url", "jdoe", "Default", "https://a1.tunnelx.example/x", ""],
+            ["2026-01-03 10:00:00", "download", "jdoe", "Default",
+             "https://a1.tunnelx.example/y", ""],
+            ["2026-01-05 10:00:00", "cookie (created)", "jdoe", "Default",
+             "https://c.tunnelx.example/", ""],
+            ["2026-01-04 10:00:00", "url", "jdoe", "Default", "https://www.example.local/", ""]])
+    _write(machine / "CSVs" / "Browser" / ".work_browser" / "art_browser_hindsight.csv",
+           ["timestamp_utc", "type", "user", "url"], [["", "url", "jdoe", "https://b.tunnelx.example/"]])
     res = tmp_path / "Velociraptor" / "LiveResponse" / "results"
     res.mkdir(parents=True)
     (res / "Eiffel.LiveResponse.Windows%2FWindows.System.DNSCache.json").write_text(
@@ -132,13 +135,32 @@ def test_remote_access_domains_from_browser_and_dns_cache(tmp_path):
     rows = _read(out / H.TABLE)
     assert [(r["tool"], r["domain"], r["source"], r["count"], r["last_seen_utc"]) for r in rows] == [
         ("RemoteX", "relay-3.net.remotex.example", "dns_cache", "1", ""),
-        ("TunnelX", "a1.tunnelx.example", "art_browser_history", "2", "2026-01-03 10:00:00")]
+        ("TunnelX", "a1.tunnelx.example", "art_browser_hindsight", "2", "2026-01-03 10:00:00")]
     assert rows[1]["example"].endswith("/y") and rows[1]["catalog"] == "LOTTunnels"
     # a VSS snapshot never reads the live host's DNS cache
     out2 = tmp_path / "HOST-01-VSS1" / "CSVs" / "Network" / ".work_x"
     shutil.copytree(machine / "CSVs" / "Browser", tmp_path / "HOST-01-VSS1" / "CSVs" / "Browser")
     H.run(_ctx(tmp_path, out2, assets, volume="VSS1"))
-    assert {r["source"] for r in _read(out2 / H.TABLE)} == {"art_browser_history"}
+    assert {r["source"] for r in _read(out2 / H.TABLE)} == {"art_browser_hindsight"}
+
+
+def test_a_download_counts_by_its_page_and_every_store_is_read(tmp_path):
+    """The page a download was started on, and the visits and downloads Hindsight
+    finds outside the history; `download (opened)` is the same one again."""
+    from artifact_engine.handlers import win_remote_access_domains as H
+    machine = tmp_path / "HOST-01"
+    page, cdn = "https://a1.tunnelx.example/", "https://cdn.example.local/a.zip"
+    _write(machine / "CSVs" / "Browser" / "art_browser_hindsight.csv",
+           ["timestamp_utc", "type", "user", "url", "tab_url"],
+           [["2026-01-01 10:00:00", "download", "jdoe", cdn, page],
+            ["2026-01-02 10:00:00", "download", "jdoe", page + "b.zip", page],     # one host: once
+            ["2026-01-03 10:00:00", "download (shared_proto_db)", "jdoe", cdn, page],
+            ["2026-01-04 10:00:00", "url (from favicons)", "jdoe", page, ""],
+            ["2026-01-05 10:00:00", "download (opened)", "jdoe", cdn, page]])
+    out = machine / "CSVs" / "Network" / ".work_x"
+    H.run(_ctx(tmp_path, out, _assets(tmp_path)))
+    assert [(r["domain"], r["count"], r["last_seen_utc"]) for r in _read(out / H.TABLE)] == [
+        ("a1.tunnelx.example", "4", "2026-01-04 10:00:00")]
 
 
 def test_rmm_reads_the_tunnel_list(tmp_path):

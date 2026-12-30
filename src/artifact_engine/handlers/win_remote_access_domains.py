@@ -28,6 +28,11 @@ from artifact_engine.handlers.win_liveresponse_velociraptor import (
     _read_jsonl,
 )
 
+# Hindsight's types for a visit and for a download, from every store it reads. Not
+# `download (opened)`: the same download a second time.
+_BROWSING = frozenset({"url", "url (from favicons)", "url (archived)",
+                       "download", "download (shared_proto_db)"})
+
 TABLE = "alert_remote_access_domains.csv"
 HEADER = ["tool", "catalog", "match", "domain", "source", "user", "count", "last_seen_utc",
           "example"]
@@ -47,14 +52,17 @@ def _rows(path: Path | None):
 def _sightings(ctx):
     """(source, who, host, time_utc, example) for every host name the machine kept."""
     csvs = machine_root(Path(ctx.out)) / "CSVs"
-    for r in _rows(find_table(csvs, "art_browser_history")):
-        url = r.get("url") or ""
-        yield "art_browser_history", r.get("user") or "", _domains.host_of(url), \
-            r.get("last_visit_utc") or "", url
-    for r in _rows(find_table(csvs, "art_browser_downloads")):
-        url = r.get("source_url") or ""
-        yield "art_browser_downloads", r.get("user") or "", _domains.host_of(url), \
-            r.get("start_utc") or "", url
+    # A download has two addresses: where the file came from, after redirects
+    # (`url`), and the page it was started on (`tab_url`). Either may be the tool's.
+    for r in _rows(find_table(csvs, "art_browser_hindsight")):
+        if (r.get("type") or "") not in _BROWSING:
+            continue
+        urls = [r.get("url") or ""]
+        if r["type"].startswith("download"):
+            urls.append(r.get("tab_url") or "")
+        for host, url in {_domains.host_of(u): u for u in reversed(urls)}.items():
+            yield "art_browser_hindsight", r.get("user") or "", host, \
+                r.get("timestamp_utc") or "", url
     if str(ctx.volume).upper().startswith("VSS"):
         return                                   # LiveResponse is the live host's
     results = _find_results(ctx)

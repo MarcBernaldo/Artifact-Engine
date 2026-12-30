@@ -68,7 +68,8 @@ _TIMELINE_SOURCES = (
      ("service_name", "path", "runas")),
     ("art_task_installs", "registered_utc", "task registered",
      ("task", "action", "registered_by")),
-    ("art_browser_downloads", "start_utc", "download", ("source_url", "path", "user")),
+    ("art_browser_hindsight", "timestamp_utc", "download", ("url", "value", "user"),
+     ("type", ("download", "download (shared_proto_db)"))),     # value: the file on disk
     ("art_shell_history", "timestamp_utc", "shell command", ("user", "command_line")),
     ("art_log_sudo", "timestamp_utc", "sudo", ("user", "runas", "command_line")),
     ("art_log_cron", "timestamp_utc", "cron", ("kind", "user", "detail")),
@@ -347,7 +348,7 @@ def _timeline_view(conn: sqlite3.Connection) -> str | None:
                 f"COALESCE(NULLIF(TRIM({c}), '') || ' | ', '')"
                 for c in ("user", "logon", "source_address", "result")) + ", ' |') AS summary "
             f"FROM {VIEW_LOGONS}")
-    for table, when, kind, show in _TIMELINE_SOURCES:
+    for table, when, kind, show, *only in _TIMELINE_SOURCES:
         real = tables.get(table)
         if real is None:
             continue
@@ -359,6 +360,11 @@ def _timeline_view(conn: sqlite3.Connection) -> str | None:
         sel = (f"SELECT {_utc(_q(cols[when.lower()]))} AS time_utc, {_lit(kind)} AS kind, "
                f"{_lit(real)} AS source_table, {rid} AS source_rowid, "
                f"{_summary_sql(picked, set())} AS summary FROM {_q(real)}")
+        if only:                        # (column, values): the rows of one kind
+            col, values = only[0]
+            if col.lower() not in cols:
+                continue
+            sel += f" WHERE {_q(cols[col.lower()])} IN ({', '.join(map(_lit, values))})"
         try:
             conn.execute(f"SELECT * FROM ({sel}) LIMIT 0").fetchall()
         except sqlite3.Error as e:

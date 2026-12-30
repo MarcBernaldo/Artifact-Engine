@@ -29,7 +29,7 @@ by key. The current directory is ignored when it is the case or inside it. A bad
 value is a `ConfigError` (exit 1), never a silent default. The run log names every
 file applied.
 
-**Current state**: 202 parsers (120 Windows / 82 Linux), 7 detection profiles.
+**Current state**: 201 parsers (119 Windows / 82 Linux), 7 detection profiles.
 
 ---
 
@@ -210,7 +210,10 @@ The scheduler answers two skips in the parent, without a worker:
 - a command parser whose binary is absent and whose volume holds none of the
   files `core/toolinputs.py` lists for it.
 
-Otherwise a missing binary is the worker's `binary not found` error. The list
+Otherwise a missing binary is the worker's `binary not found` error. A handler
+parser follows the same rule itself: it checks for its evidence first and raises
+`HandlerSkip` when there is none; with evidence, a missing tool, library or rule
+set is an ordinary exception, an error. The list
 lives outside the manifests because a new manifest field changes `models.py`,
 which about 55 of the 95 handler modules reach in their fingerprinted import
 closure.
@@ -331,7 +334,7 @@ zone, `handlers/_syslogtime.py`; empty when either is unknown),
 known zone) and `socket_created_utc` (Velociraptor and Windows memory only).
 
 **`_utc`, Windows:** `alert_win_sigma.{first,last}_seen_utc`,
-`art_browser_history.last_visit_utc`, `art_browser_downloads.{start,end}_utc`,
+`art_browser_hindsight.timestamp_utc`,
 `art_win_timeline.{start,end,last_modified}_utc`, `art_wer.timestamp_utc`,
 `art_wmi_ccm_rua.{timestamp1,timestamp2}_utc`, `art_wmi_ccm_rua.last_used_time_utc`,
 `alert_byovd.first_seen_utc`, `alert_{rmm,lolbas,suspicious_tools}.{first,last}_seen_utc`,
@@ -345,6 +348,8 @@ them is not a time), `art_smb_client.{first_seen,last_seen}_utc`,
 `art_reg_recent_docs.opened_utc`. The EZ tools render UTC and no `--dt` offset is
 passed anywhere. Every `_utc` column of the process-network tables is written
 `YYYY-MM-DD HH:MM:SS` (`_procnet._utc`).
+`art_browser`, kept in the repository but not run (`data/disabled_parsers/`), would
+add `art_browser_history.last_visit_utc` and `art_browser_downloads.{start,end}_utc`.
 
 **`_local`:** `art_logins.{timestamp,end}_local` (last/lastb text),
 `art_process_network.start_local` (`ps`), `art_log_pkg.timestamp_local`,

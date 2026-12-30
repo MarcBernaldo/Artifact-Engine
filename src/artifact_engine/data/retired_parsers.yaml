@@ -194,3 +194,11 @@ cmd_hunt_tables:
   os: windows
   category: detections
   outputs: ["exfil_commands.csv", "suspicious_commands.csv"]
+
+# Off since v0.7.222, kept in data/disabled_parsers/: art_browser_hindsight records
+# the same history and downloads, and both tables made one history twice.
+art_browser:
+  os: windows
+  category: browser
+  outputs: ["art_browser_history.csv", "art_browser_downloads.csv",
+            "browser_history.csv", "browser_downloads.csv"]

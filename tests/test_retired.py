@@ -188,3 +188,24 @@ def test_the_v0_7_162_journal_table_goes_and_syslog_stays(tmp_path):
     live = load_parsers([p / "windows", p / "linux"])
     assert retired.sweep([lin], scheduler._out_dir, parsers=live) == []
     assert sorted(f.name for f in ev.glob("*.csv")) == ["art_log_syslog.csv"]
+
+
+def test_the_v0_7_222_browser_tables_go_and_hindsight_stays(tmp_path):
+    """art_browser is off (kept in data/disabled_parsers/): its tables leave a case
+    parsed before, and Hindsight's record of the same history stays."""
+    win = _machine(tmp_path, "HOST-01", "windows")
+    br = _leave(win, "browser", "art_browser", ["art_browser_history.csv",
+                                                "art_browser_downloads.csv"])
+    (br / "art_browser_hindsight.csv").write_text("x\n", encoding="utf-8")
+    p = DATA_DIR / "parsers"
+    live = load_parsers([p / "windows", p / "linux"])
+    assert "art_browser" not in {m.id for m in live}
+    assert retired.sweep([win], scheduler._out_dir, parsers=live) == []
+    assert sorted(f.name for f in br.glob("*.csv")) == ["art_browser_hindsight.csv"]
+
+
+def test_a_disabled_manifest_still_validates_and_its_handler_imports():
+    off = load_parsers([DATA_DIR / "disabled_parsers"])
+    assert [m.id for m in off] == ["art_browser"]
+    import importlib
+    importlib.import_module("artifact_engine.handlers.win_browser")

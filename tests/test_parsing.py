@@ -930,7 +930,7 @@ def test_bundled_parsers_load():
 
     ids = {p.id for p in load_parsers(Config().parser_dirs)}
     assert {
-        "art_browser", "art_wmi_persistence", "art_wmi_ccm_rua", "art_pca", "art_wer",
+        "art_wmi_persistence", "art_wmi_ccm_rua", "art_pca", "art_wer",
         "art_search_index", "art_lnk", "art_jumplist", "art_recyclebin", "art_sum",
         "art_recentfilecache", "art_usn", "art_win_timeline",
         "art_shell_history", "art_users", "art_tasks_linux", "art_authorized_keys",  # linux

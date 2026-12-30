@@ -506,3 +506,30 @@ def test_an_assistant_can_read_a_view_through_the_mcp_tools(tmp_path):
 
     res = ws.query("CASE-01", "HOST-01", "SELECT level, rule FROM v_alerts")
     assert res["rows"] == [["high", "Rule A"]]
+
+
+def test_the_timeline_takes_hindsight_downloads_and_not_its_visits(tmp_path):
+    cols = ["timestamp_utc", "type", "user", "profile", "url", "value"]
+    conn = _db(tmp_path / "h.db", {"art_browser_hindsight": (cols, [
+        ("2026-05-01 10:00:00", "url", "jdoe", "Default", "https://www.example.local/", ""),
+        ("2026-05-01 11:00:00", "download", "jdoe", "Default",
+         "https://files.example.local/a.zip", "C:\\Users\\jdoe\\Downloads\\t.exe"),
+        ("2026-05-01 12:00:00", "download (shared_proto_db)", "jdoe", "Default",
+         "https://files.example.local/b.zip", ""),
+        ("2026-05-01 13:00:00", "download (opened)", "jdoe", "Default",
+         "https://files.example.local/a.zip", "")])})
+    dbnav.create_views(conn)
+    rows = _timeline(conn)
+    assert [(r[1], r[2], r[3]) for r in rows] == [
+        ("download", "art_browser_hindsight", 2), ("download", "art_browser_hindsight", 3)]
+    assert "files.example.local/a.zip" in rows[0][4] and "t.exe" in rows[0][4]
+
+
+def test_the_timeline_passes_over_a_hindsight_table_without_its_type_column(tmp_path):
+    conn = _db(tmp_path / "h.db", {
+        "art_browser_hindsight": (["timestamp_utc", "user", "url"],
+                                  [("2026-05-01 10:00:00", "jdoe", "https://x.example/")]),
+        "art_logins": (["timestamp_utc", "result", "user", "source_address", "source"],
+                       [("2026-05-01 09:00:00", "ok", "jdoe", "10.0.0.5", "wtmp")])})
+    dbnav.create_views(conn)
+    assert [r[2] for r in _timeline(conn)] == ["art_logins"]
