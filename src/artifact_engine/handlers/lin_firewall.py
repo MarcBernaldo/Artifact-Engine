@@ -4,8 +4,9 @@ Outputs: art_firewall_rules.csv, art_routes.csv, art_arp_cache.csv
 `art_process_network` reads sockets (ss/netstat) -- what was connected. This reads the
 rules that decided what COULD connect, where traffic was sent, and which hosts
 this one had just talked to at layer 2. Sources, all from UAC
-`live_response/network`: `iptables -L -v -n` and its `-t nat` twin,
-`nft list ruleset`, `ip route show`, `ip neighbor show` (or `arp -a`).
+`live_response/network`: `iptables -L -v -n` and its `-t nat` twin, the same of
+`ip6tables`, `nft list ruleset`, `ip route show` (of every table, and IPv6, from
+UAC 3.5.0), `ip neighbor show` (or `arp -a`).
 
 Flagged: a rule that REDIRECTS traffic -- DNAT, REDIRECT or TPROXY -- in a
 chain the host's own administrator wrote. Container runtimes and Kubernetes
@@ -23,6 +24,7 @@ is an address this host TRIED to reach.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from pathlib import Path
 
@@ -31,7 +33,7 @@ from artifact_engine.handlers._lincommon import live_response, read_lines, write
 RULE_HEADER = ["tool", "table", "chain", "target", "proto", "in", "out", "source_address",
                "destination_address", "extra", "packets", "bytes", "suspicious", "note"]
 ROUTE_HEADER = ["destination_address", "gateway", "device", "proto", "scope", "source_ip",
-                "metric"]
+                "metric", "type", "table"]
 ARP_HEADER = ["ip", "mac", "device", "state"]
 
 # Chains a container runtime, an orchestrator or a ban tool writes on its own.
@@ -51,7 +53,18 @@ def _flag(chain: str, target: str) -> tuple[str, str]:
     return "", ""
 
 
-def _iptables(path: Path, table: str) -> list[list]:
+def _is_v6(token: str) -> bool:
+    """An IPv6 address with any mask: `::1:2/::ffff:ffff` is one ip6tables prints."""
+    try:
+        ipaddress.IPv6Address(token.lstrip("!").partition("/")[0])
+    except ValueError:
+        return False
+    return True
+
+
+def _iptables(path: Path, table: str, tool: str = "iptables") -> list[list]:
+    """`iptables -L -v -n`, or `ip6tables`, which UAC appended to the same file
+    until 3.5.0 gave it its own."""
     rows: list[list] = []
     chain = ""
     for raw in read_lines(path):
@@ -62,7 +75,7 @@ def _iptables(path: Path, table: str) -> list[list]:
         if m:
             chain = m["name"]
             if m["policy"]:
-                rows.append(["iptables", table, chain, m["policy"], "", "", "", "", "",
+                rows.append([tool, table, chain, m["policy"], "", "", "", "", "",
                              "chain policy", "", "", "", ""])
             continue
         if line.startswith("pkts ") or not chain:
@@ -74,11 +87,16 @@ def _iptables(path: Path, table: str) -> list[list]:
             target, cols = parts[2], parts[3:]
         elif len(parts) >= 8 and parts[3] in _OPTS:
             target, cols = "", parts[2:]
+        # many ip6tables versions leave `opt` blank: the addresses say where it was
+        elif len(parts) >= 8 and _is_v6(parts[6]) and _is_v6(parts[7]):
+            target, cols = parts[2], [parts[3], "", *parts[4:]]
+        elif len(parts) >= 7 and _is_v6(parts[5]) and _is_v6(parts[6]):
+            target, cols = "", [parts[2], "", *parts[3:]]
         else:
             continue
         proto, _opt, i, o, src, dst = cols[:6]
         suspicious, note = _flag(chain, target)
-        rows.append(["iptables", table, chain, target, proto, i, o, src, dst,
+        rows.append([tool, table, chain, target, proto, i, o, src, dst,
                      " ".join(cols[6:]), parts[0], parts[1], suspicious, note])
     return rows
 
@@ -132,19 +150,48 @@ def _nft(path: Path) -> list[list]:
     return rows
 
 
+# What `ip route` writes before the destination of a route that is not unicast.
+_ROUTE_TYPES = frozenset({"unicast", "local", "broadcast", "multicast", "anycast", "throw",
+                          "unreachable", "prohibit", "blackhole", "nat"})
+_ROUTE_KEYS = ("via", "dev", "proto", "scope", "src", "metric", "table")
+
+
 def _routes(path: Path) -> list[list]:
-    """`ip route show`: `<dst> [via <gw>] dev <dev> [proto x] [scope y] [src z]
-    [metric n]` -- keyword/value pairs after the destination."""
-    rows = []
+    """`ip route show`: `[<type>] <dst> [via <gw>] dev <dev> [table t] [proto x]
+    [scope y] [src z] [metric n]` -- keyword/value pairs after the destination.
+    A route in the main table does not name it. The hops of a multipath route
+    follow it, one `nexthop via <gw> dev <dev>` a line: a row each."""
+    rows: list[list] = []
+    parent: list = []           # the route the next hops belong to
     for raw in read_lines(path):
         parts = raw.split()
+        kind = parts.pop(0) if len(parts) > 1 and parts[0] in _ROUTE_TYPES else "unicast"
         if not parts:
             continue
+        # `via inet6 <gw>`: a gateway of the other family
+        parts = [p for i, p in enumerate(parts)
+                 if not (p in ("inet", "inet6") and parts[i - 1] == "via")]
         kv = {parts[i]: parts[i + 1] for i in range(1, len(parts) - 1)
-              if parts[i] in ("via", "dev", "proto", "scope", "src", "metric")}
-        rows.append([parts[0], kv.get("via", ""), kv.get("dev", ""), kv.get("proto", ""),
-                     kv.get("scope", ""), kv.get("src", ""), kv.get("metric", "")])
+              if parts[i] in _ROUTE_KEYS}
+        if parts[0] == "nexthop" and parent:
+            if rows[-1] is parent and not (parent[1] or parent[2]):
+                rows.pop()                      # the hops are the route
+            rows.append([parent[0], kv.get("via", ""), kv.get("dev", ""), *parent[3:]])
+            continue
+        parent = [parts[0], kv.get("via", ""), kv.get("dev", ""), kv.get("proto", ""),
+                  kv.get("scope", ""), kv.get("src", ""), kv.get("metric", ""), kind,
+                  kv.get("table", "main")]
+        rows.append(parent)
     return rows
+
+
+def _all_routes(net: Path) -> list[list]:
+    """Every table (UAC 3.5.0 and later), else the main one. `table all` may list
+    the IPv6 routes too, so the IPv6 listing adds only what it did not."""
+    rows = _routes(net / "ip_route_show_table_all.txt") or _routes(net / "ip_route_show.txt")
+    seen = {tuple(r) for r in rows}
+    return rows + [r for r in _routes(net / "ip_-6_route_show_table_all.txt")
+                   if tuple(r) not in seen]
 
 
 _ARP_A = re.compile(r"^\S+ \((?P<ip>[^)]+)\) at (?P<mac>\S+)(?: \[\w+\])?(?: on (?P<dev>\S+))?")
@@ -177,7 +224,9 @@ def run(ctx) -> None:
     net = lr / "network"
     rules = (_iptables(net / "iptables_-L_-v_-n.txt", "filter")
              + _iptables(net / "iptables_-t_nat_-L_-v_-n.txt", "nat")
+             + _iptables(net / "ip6tables_-L_-v_-n.txt", "filter", "ip6tables")
+             + _iptables(net / "ip6tables_-t_nat_-L_-v_-n.txt", "nat", "ip6tables")
              + _nft(net / "nft_list_ruleset.txt"))
     write_csv(ctx.out, "art_firewall_rules.csv", RULE_HEADER, rules)
-    write_csv(ctx.out, "art_routes.csv", ROUTE_HEADER, _routes(net / "ip_route_show.txt"))
+    write_csv(ctx.out, "art_routes.csv", ROUTE_HEADER, _all_routes(net))
     write_csv(ctx.out, "art_arp_cache.csv", ARP_HEADER, _neighbours(lr))

@@ -119,7 +119,8 @@ def test_nft_rules_verdicts_and_sets(tmp_path):
 def test_routes(tmp_path):
     routes = _read(_all(tmp_path), "art_routes.csv")
     assert routes[0] == {"destination_address": "default", "gateway": "192.0.2.1", "device": "eth0",
-                         "proto": "dhcp", "scope": "", "source_ip": "", "metric": "100"}
+                         "proto": "dhcp", "scope": "", "source_ip": "", "metric": "100",
+                         "type": "unicast", "table": "main"}
     assert routes[1]["source_ip"] == "192.0.2.10" and routes[1]["scope"] == "link"
 
 

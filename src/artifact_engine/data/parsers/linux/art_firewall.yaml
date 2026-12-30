@@ -1,7 +1,7 @@
 id: art_firewall
 name: "Firewall, routes and neighbours"
-description: "Firewall rules and chain policies (iptables filter and nat, nft), the routing table and the ARP/neighbour cache. Flags DNAT, REDIRECT and TPROXY rules outside the chains container runtimes and Kubernetes write. The neighbour cache shows hosts reached at layer 2 that left no log line."
-source: "UAC live_response/network (iptables, nft, ip route, ip neighbor, arp)"
+description: "Firewall rules and chain policies (iptables and ip6tables filter and nat, nft), the routing tables and the ARP/neighbour cache. Flags DNAT, REDIRECT and TPROXY rules outside the chains container runtimes and Kubernetes write. The neighbour cache shows hosts reached at layer 2 that left no log line."
+source: "UAC live_response/network (iptables, ip6tables, nft, ip route, ip neighbor, arp)"
 kind: artifact
 os: linux
 category: network
