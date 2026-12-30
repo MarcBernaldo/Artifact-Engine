@@ -1,3 +1,3 @@
 """Artifact-Engine: modular DFIR triage engine."""
 
-__version__ = "0.7.222"
+__version__ = "0.7.223"

@@ -5,6 +5,27 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.223 — 2026-12-30
+
+The process, route and ip6tables listings of UAC 3.4 and later are read
+([issue 10](https://github.com/MarcBernaldo/Artifact-Engine/issues/10)).
+
+- **Fixed: processes from UAC 3.4.0 and later.** It renamed its two `ps` listings
+  and put the user before the PID; the engine looked for the old names and said
+  nothing. `art_process_network` had no user, start time or command line, the
+  exfiltration commands and the Sigma rules saw no running process, and no
+  process had its container. Both forms are read now.
+- **Fixed: routes and IPv6 firewall rules from UAC 3.5.0 and later.** `art_routes`
+  reads every routing table, IPv6 included, and has two new columns, `type`
+  (`unicast`, `local`, `unreachable`...) and `table`. ip6tables rules, now in files
+  of their own, are rows of `art_firewall_rules` with `ip6tables` as `tool`.
+- **Fixed, any UAC version:** ip6tables rules whose `opt` column is blank were
+  dropped, and each next hop of a multipath route had `nexthop` as destination.
+- The parent process comes from `ps` when `/proc/<pid>/status` was not collected.
+- A collection with a process folder and no `ps` listing the engine reads is a
+  warning.
+- Re-parsed: the five Linux parsers that read those files.
+
 ## v0.7.222 — 2026-12-30
 
 A parser with evidence and no tool is an error, also when it is a handler (AE-138),
