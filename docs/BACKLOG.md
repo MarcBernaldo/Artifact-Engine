@@ -679,6 +679,37 @@ browser; the `.xlsx` is hardly used.
   touch, as `security_processes.local.txt` already does. Mind the asset digest:
   editing a local file must re-run the parsers that read it.
 
+### AE-140 · hecha · Known malware, C2 and malicious URLs from abuse.ch
+- 2027-01-01: asked by the user, after a review of public API lists: MalwareBazaar
+  (hashes), ThreatFox (C2 addresses, domains, hashes) and URLhaus (URLs). Design
+  proposed, not yet agreed:
+  - One optional `abusech_key` in config.local.yaml, for the three. No key: nothing
+    is downloaded and the parser is skipped. The key goes in the download URL: never
+    log that URL.
+  - `aeng update` downloads the whole lists into one local index under the assets
+    (gitignored). Matching is offline: no case value leaves the machine.
+  - One table, `alert_threat_intel`, one row per indicator and source: level,
+    indicator, type, source, malware, the list's own dates, the case's first and last
+    time, hits, path or process, and the tables it was seen in. Being an alert_ table
+    it reaches report.txt, findings.csv and the timeline like the others.
+  - A hash match is high. An address match is lower, and lower still when the list's
+    dates and the case's are far apart: addresses change hands.
+  - ThreatFox drops entries after 6 months, URLhaus keeps active ones or 90 days:
+    merge each download into the index instead of replacing it, keeping the dates.
+  - To check with a key before writing code: that the exports carry SHA1 (what
+    Amcache records), their columns and size. Then count matches on the real cases.
+  - Terms: free for non-profit use; commercial use may need a paid subscription. The
+    lists are never committed or redistributed.
+- 2027-01-01: done in v0.7.224 (core/threat_intel.py, handlers/_intel.py). User: no
+  level of our own, the list's rating as it comes; and mind the EDR, so the index holds
+  no listed value as text. Measured: 1.2 million samples, 84% named, 64% with a
+  percentage, 8% with neither; ThreatFox rates everything (50-100). On 14 local
+  machines, 3 hashes listed: one rated at 41%, two clean system files with no rating.
+  The server allows 4 downloads of each file a day, which its pages do not say.
+  Web clients and failed logins are left out (scanners).
+  Every `aeng run` refreshes lists a day old, so no other command is needed.
+  Left: ThreatFox over the local cases (its daily limit was reached while testing).
+
 ### AE-056 · hecha · Documentation for the person using the tool
 - 2026-11-11: the README (916 lines) serves the user, the contributor and the
   design record at once. Wanted by the user: easier to reach and to follow.

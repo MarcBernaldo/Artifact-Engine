@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm%20Noncommercial-orange.svg" alt="License: PolyForm Noncommercial 1.0.0"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+"></a>
   <img src="https://img.shields.io/badge/evidence-Windows%20%7C%20Linux-lightgrey.svg" alt="Evidence: Windows and Linux acquisitions (the engine runs on Windows)">
-  <img src="https://img.shields.io/badge/forensic%20parsers-201-brightgreen.svg" alt="Parsers">
+  <img src="https://img.shields.io/badge/forensic%20parsers-203-brightgreen.svg" alt="Parsers">
 </p>
 
 Artifact-Engine turns a folder of forensic collections into one database per
@@ -19,7 +19,7 @@ machine, ready to investigate. Point it at a case and it:
 1. hashes everything you received (chain of custody);
 2. unpacks the collections: **KAPE** and **Velociraptor** (Windows), **UAC**
    (Linux), memory images, and loose web-server, FortiGate or event logs;
-3. runs **201 forensic parsers** (119 for Windows, 82 for Linux) in
+3. runs **203 forensic parsers** (120 for Windows, 83 for Linux) in
    parallel;
 4. builds a SQLite `.db` per machine with every result, ready-made views
    (alerts, logons, timeline) and a `report.txt` of what was found;

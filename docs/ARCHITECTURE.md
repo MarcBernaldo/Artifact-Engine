@@ -29,7 +29,7 @@ by key. The current directory is ignored when it is the case or inside it. A bad
 value is a `ConfigError` (exit 1), never a silent default. The run log names every
 file applied.
 
-**Current state**: 201 parsers (119 Windows / 82 Linux), 7 detection profiles.
+**Current state**: 203 parsers (120 Windows / 83 Linux), 7 detection profiles.
 
 ---
 
@@ -161,6 +161,7 @@ src/artifact_engine/
     sigma_*.py           Sigma compilation, prefilter and loaders (§14)
     asset_state.py outputs.py retired.py   re-run bookkeeping (§12)
     downloader.py        setup / update fetchers
+    threat_intel.py      the abuse.ch index (§13)
     procs.py             subprocesses: timeouts, Ctrl+C, process trees
   handlers/              win_* / lin_* / mem_* parsers; `_`-prefixed shared helpers (§6)
   volplugins/            the engine's own Volatility plugins
@@ -328,6 +329,9 @@ zone, `handlers/_syslogtime.py`; empty when either is unknown),
 `art_bodyfile.{atime,mtime,ctime,crtime}_utc`, `art_fortigate.timestamp_utc` (from
 `eventtime`), `art_collection.{first_created,last_created}_utc`,
 `art_tasks.{modified_utc,last_run_utc}`, `art_users.pw_changed_utc` (a date).
+
+**`_utc`, threat lists:** `alert_threat_intel.{first_seen,last_seen}_utc` (the case's)
+and `listed_{first,last}_utc` (the list's).
 
 **`_utc`, process network** (live response, UAC, memory):
 `art_process_network.start_utc` (where the source gives a start, or `ps` and a
@@ -582,6 +586,11 @@ same fetchers.
   (the adapted fork) into `assets/sigma_disk/`, `sigma_disk_web/` and
   `sigma_disk_linux/`. Those folders belong to the mirror; an empty setting
   removes them.
+- **abuse.ch** (only with `abusech_key`): each list is merged into the index, never
+  replaces it, since the lists withdraw old entries. MalwareBazaar and ThreatFox
+  are read whole the first time and every 30 days, and by their last 48 hours while
+  the index is under 46 hours old; a list under six hours old is not asked for (the server gives each file four
+  times a day).
 
 ---
 
@@ -694,6 +703,14 @@ folds a host's volumes into one `<coll>/HOST.db` (`consolidate.plan_units`,
   `handlers/_domains.py`): LOTTunnels (GPL-3.0, generated locally, never
   committed) and LOLRMM domains matched against browser history, downloads and the
   DNS cache → `alert_remote_access_domains`.
+- **Threat lists** (`core/threat_intel.py`, `handlers/_intel.py`): `_intel.Collector` gathers what the machine ran, connected to
+  or opened from the engine's tables; `alert_threat_intel` is what the local abuse.ch
+  index knows of it. Three rules hold: **a parser never uses the network** (the run
+  does, outside the parsers), **a listed value is never on disk as text** (the index is
+  keyed by the first 8 bytes of the hash, or of the SHA1 of the value), and **the engine
+  rates nothing** (the score is the list's). `cmd_run` refreshes an index a day old
+  before phase 3. The index is a followed asset, so a refresh re-runs only
+  `alert_threat_intel`.
 - **Process network** (`handlers/_procnet.py`): one shape, one row per socket and
   per socketless process, written by four parsers (live response, UAC, Windows and
   Linux memory). Columns a source does not give stay empty.

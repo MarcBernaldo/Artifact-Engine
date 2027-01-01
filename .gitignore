@@ -18,6 +18,9 @@ src/artifact_engine/data/assets/yara/yara-forge/
 src/artifact_engine/data/assets/awesome/
 # LOTTunnels (GPL-3.0), written by `aeng setup` / `update`: never committed (v0.7.102)
 src/artifact_engine/data/assets/lottunnels/
+# The abuse.ch index, made with the user's own key by `aeng run` / `aeng update`:
+# never committed, never redistributed
+src/artifact_engine/data/assets/threat_intel/
 
 # An asset's local additions (v0.7.95): read beside the shipped list, never
 # published -- e.g. a product name the repository must not carry.

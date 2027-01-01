@@ -919,6 +919,7 @@ def test_every_date_column_declares_its_basis_in_the_docs():
                   "time_provider", "visit_count", "eventtime", "installed_by",
                   # Hindsight: a visit's ids, how it came and how long it lasted
                   "visit_id", "from_visit", "opener_visit", "visit_source", "visit_duration",
+                  "seen_in",               # _intel: the tables a value is in
                   "runtime",               # the container runtime: docker, podman
                   "last_visited", "uninstall",   # art_reg_file_dialogs kind; the uninstall command
                   "install_location", "install_source",   # art_reg_installed: a folder, a path

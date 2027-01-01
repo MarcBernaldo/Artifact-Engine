@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -111,6 +112,11 @@ class Config:
     # seen, which suits an analyst starting a run after a copy; a host started by a
     # timer wants minutes. A seal is checked either way.
     settle_seconds: int = 0
+    # The analyst's own keys for the threat lists, both free and both optional. They
+    # belong in `config.local.yaml`, which git ignores. Out of `repr`, so that no
+    # log line or traceback that prints the configuration prints them.
+    # abuse.ch: `aeng run` and `aeng update` download its lists (core/threat_intel.py).
+    abusech_key: str = field(default="", repr=False)
     # Every config file applied, in the order they were (later overrides earlier).
     # Empty = built-in defaults, nothing was read. A LIST rather than one path
     # because two can layer -- the tool's own file as the baseline and a per-case
@@ -188,7 +194,26 @@ def config_candidates(path: Path | None = None, trust_cwd: bool = True) -> list[
 _KEYS = {"tools_dir", "assets_dir", "sigma_rules_repo", "sigma_disk_repo",
          "sigma_disk_branch", "max_workers", "extract_depth", "settle_seconds",
          "avoid_vss", "merge_vss", "parse_processes", "emit_db", "emit_xlsx",
-         "db_indexes", "traces_include_drops", "internal_networks"}
+         "db_indexes", "traces_include_drops", "internal_networks",
+         "abusech_key"}
+
+
+def _key(data: dict, name: str, current: str, where: str) -> str:
+    """A service's key. The message on a wrong one never repeats it."""
+    if name not in data:
+        return current
+    v = str(data[name] or "").strip()
+    if v and not re.fullmatch(r"[A-Za-z0-9_-]{16,200}", v):
+        raise ConfigError(f"{where}: {name} does not look like a key (letters and digits only)")
+    return v
+
+
+def _yaml_error(e: Exception) -> str:
+    """What is wrong with the file, without the line itself: it may hold a key."""
+    mark = getattr(e, "problem_mark", None)
+    if mark is None:
+        return str(e)
+    return f"{getattr(e, 'problem', '') or 'bad syntax'}, line {mark.line + 1}"
 
 
 def _number(data: dict, key: str, current: int, where: str, least: int) -> int:
@@ -253,7 +278,7 @@ def load_config(path: Path | None = None, case_root: Path | None = None) -> Conf
             try:
                 data = yaml.safe_load(cand.read_text(encoding="utf-8")) or {}
             except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
-                raise ConfigError(f"{cand}: cannot be read as YAML: {e}") from None
+                raise ConfigError(f"{cand}: cannot be read as YAML: {_yaml_error(e)}") from None
             if not isinstance(data, dict):
                 raise ConfigError(f"{cand}: not a mapping of settings")
             for key in sorted(set(data) - _KEYS):
@@ -286,6 +311,7 @@ def load_config(path: Path | None = None, case_root: Path | None = None) -> Conf
             for key in ("avoid_vss", "merge_vss", "parse_processes",
                         "emit_db", "emit_xlsx", "db_indexes", "traces_include_drops"):
                 setattr(cfg, key, _flag(data, key, getattr(cfg, key), cand.name))
+            cfg.abusech_key = _key(data, "abusech_key", cfg.abusech_key, cand.name)
             if "internal_networks" in data:
                 # Parsed here rather than at each call site so a typo is reported
                 # once, at load, instead of quietly matching nothing all run.

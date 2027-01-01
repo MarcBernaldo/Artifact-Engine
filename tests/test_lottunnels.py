@@ -181,7 +181,7 @@ def test_the_fetched_list_never_reaches_git_or_a_build():
     r = subprocess.run(["git", "check-ignore", "-q", probe], cwd=ROOT, check=False)
     assert r.returncode == 0
     toml = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'artifact_engine = ["data/assets/lottunnels/*"]' in toml.split(
+    assert 'artifact_engine = ["data/assets/lottunnels/*"' in toml.split(
         "[tool.setuptools.exclude-package-data]", 1)[1]
 
 

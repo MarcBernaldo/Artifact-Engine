@@ -1,0 +1,12 @@
+id: alert_threat_intel
+name: "Known malware, C2 and malicious URLs (abuse.ch)"
+description: "Files, addresses, domains and URLs of the machine that abuse.ch lists (MalwareBazaar, ThreatFox, URLhaus), matched on this computer against the index built with your `abusech_key`. Read: Amcache, Sysmon, live response, memory, logons, browser history, BITS, DNS cache, scripts, command lines, services, tasks. `confidence` is ThreatFox's own and `vt_percent` MalwareBazaar's: the engine rates nothing. Skipped with no abuse.ch index."
+source: "the engine's own tables + Velociraptor LiveResponse DNSCache"
+kind: alert
+os: windows
+category: detections
+handler: "artifact_engine.handlers.win_threat_intel:run"
+outputs:
+  - path: "{out}/alert_threat_intel.csv"
+depends_on: ["art_amcache", "art_mem_amcache", "art_process_network_lr", "art_mem_process_network", "art_evtx_sysmon", "art_evtx_security", "art_evtx_powershell_scripts", "art_browser_hindsight", "art_bits_jobs", "art_consolehost", "art_service_installs", "art_task_installs"]
+provides: [threat_intel_csv]

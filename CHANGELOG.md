@@ -5,6 +5,26 @@ messages; open work is in [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Unreleased
 
+## v0.7.224 — 2027-01-01
+
+Known malware, C2 servers and malicious URLs, with your own free key (AE-140).
+How to set it: [Threat lists with your own key](docs/GUIDE.md#threat-lists-with-your-own-key).
+
+- **New: `alert_threat_intel`.** With `abusech_key` in `config.local.yaml`, `aeng run`
+  matches each machine's hashes, connections, logins, browsing, scripts and command
+  lines against MalwareBazaar, ThreatFox and URLhaus, on this computer: nothing about a
+  case is sent. `confidence` and `vt_percent` are the lists' own ratings; the engine
+  adds none.
+- `aeng run` downloads the lists when they are a day old, and `aeng update` refreshes
+  them too. Without internet the run uses the ones it has.
+- The lists are never written to disk as downloaded: the local index holds numbers
+  computed from each value, so an antivirus finds no malicious URL in it.
+- A configuration file that is not valid YAML is reported by its line number, without
+  quoting the line: it may hold a key.
+- Without the key the new parser is skipped and nothing else changes.
+- Re-parsed: the four Sigma parsers (`alert_log_sigma`, `alert_web`,
+  `alert_mem_sigma`, `alert_win_sigma`), which read the configuration module.
+
 ## v0.7.223 — 2026-12-30
 
 The process, route and ip6tables listings of UAC 3.4 and later are read

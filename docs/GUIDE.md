@@ -33,8 +33,8 @@ aeng setup
 - `pip install -e .` installs from the clone. Keep it that way: `aeng update`
   updates the tool by updating this clone.
 - `aeng setup` downloads the external tools (EZ Tools, Hayabusa, ...), the offline
-  lookup data (IP country/ASN, Tor exit list), the YARA rules and the threat lists,
-  and writes a starting `config.yaml`. Anything it cannot get is reported, and the
+  lookup data (IP country/ASN, Tor exit list), the YARA rules and the lists of
+  attacker tool names, and writes a starting `config.yaml`. Anything it cannot get is reported, and the
   engine works without it (for example, the country column shows `?`).
 - The EZ Tools need the **.NET 10 runtime**:
   `winget install Microsoft.DotNet.Runtime.10`. `setup` and `run` tell you if it is
@@ -408,6 +408,8 @@ Detections land in each machine's `CSVs\Detections\` and in its `.db` as
 - **Web**: `alert_web` (SigmaHQ web rules plus your own patterns), per rule and
   source IP, with the IP's country and whether it is Tor or hosting.
 - **Live response**: flags over processes, connections, services and tasks.
+- **Threat lists**, with your own free key: known malware, C2 servers and
+  malicious URLs (`alert_threat_intel`). See [below](#threat-lists-with-your-own-key).
 
 To add your own (web patterns, tool names, remote-access tools, Sigma rules), see
 [CUSTOM_DETECTIONS.md](CUSTOM_DETECTIONS.md).
@@ -437,8 +439,66 @@ Every key is optional. A wrong value stops the command and says which.
 | `extract_depth` | `3` | How many levels of archives inside archives to unpack. |
 | `settle_seconds` | `0` | How long an archive without a `.sha256` must stay unchanged before it is opened. Use minutes when the run starts while files may still be copying. |
 | `traces_include_drops` | `true` | Also hash the files in loose-log folders for the custody record. |
+| `abusech_key` | empty | Your own key for the [threat lists](#threat-lists-with-your-own-key). Put it in `config.local.yaml`. |
 | `tools_dir`, `assets_dir` | inside the tool | Where the downloaded tools and lookup data live (about 550 MB), if you want them on another disk. |
 | `sigma_rules_repo`, `sigma_disk_repo`, `sigma_disk_branch` | the project's repositories | Where `aeng update` gets extra Sigma rules from. `""` turns one off. |
+
+### Threat lists with your own key
+
+Optional. Without a key the engine works the same and `alert_threat_intel` does not appear.
+
+abuse.ch publishes three lists of what its community reports:
+
+| List | What it holds | What it is compared with |
+|---|---|---|
+| [MalwareBazaar](https://bazaar.abuse.ch/) | Malware files, by hash | Files that were run, downloaded or hashed by the collector |
+| [ThreatFox](https://threatfox.abuse.ch/) | Addresses, domains and URLs of C2 servers, and some hashes | Connections, logins, browsing, DNS, scripts and command lines, and the same files |
+| [URLhaus](https://urlhaus.abuse.ch/) | URLs that served malware | Browsing, downloads, scripts and command lines; an address also by its connections |
+
+The lists are downloaded and compared on your computer: **nothing about the case is
+sent**. One free account gives the key for the three: [auth.abuse.ch](https://auth.abuse.ch/).
+It is free for non-profit use; commercial use may need a paid plan
+([terms](https://abuse.ch/terms-of-use/)).
+
+1. Create `config.local.yaml` in the engine's folder, next to `config.yaml` (git
+   ignores it, so a key is never published):
+
+   ```yaml
+   abusech_key: "your key"
+   ```
+
+2. Process the case, or process it again: only what is new runs. There is nothing
+   else to launch.
+
+   ```powershell
+   aeng run -p "C:\Cases\my-case"
+   ```
+
+**Downloads.** Each run refreshes the lists when they are a day old. The first one
+downloads the whole MalwareBazaar list, over 200 MB and some minutes; within 46 hours of
+the last one it brings only what is new. `aeng update` refreshes the lists too.
+ThreatFox forgets what is older than six months and your copy does not, so the sooner
+you start, the better it serves old cases. It takes about 350 MB of disk. Without
+internet the run uses the lists it has.
+
+**Reading `alert_threat_intel`.** One row per value and list that has it. The engine
+gives no severity of its own: `confidence` (0-100) is ThreatFox's and `vt_percent`
+(share of antivirus engines that detected the file) is MalwareBazaar's; URLhaus rates
+nothing, so both are empty.
+
+- A **hash** is that exact file. Amcache hashes only the first 31 MB of a file, so a
+  larger one never matches by it.
+- A hash with no `malware` and no `vt_percent` is a file somebody sent to
+  MalwareBazaar and nobody has rated. Clean system files are among them: check it
+  before calling it malware.
+- An **address** changes hands. Compare `listed_first_utc` and `listed_last_utc` with
+  `first_seen_utc` and `last_seen_utc`, and `destination_port` with `listed_ports`:
+  an address listed a year after the case says little.
+- `seen_in` names the tables to look at, and `reference` opens the entry on its site.
+- No row is not a clean machine: the lists hold what somebody reported.
+
+The visitors of a web server and failed logins are not matched: internet scanners are
+infected machines too, and every public site would fill with them.
 
 ---
 
@@ -501,6 +561,14 @@ stay on 3.10, set `parse_processes: false` and raise `max_workers`. Then run aga
 **without** `--force`: everything already done is kept.
 
 **Results did not change after `aeng update`.** Run the case with `--force`.
+
+**Will my antivirus or EDR complain about the threat lists?** It should not: they are
+read in memory and never written to disk. What is stored
+(`assets/threat_intel/index.db`) holds numbers computed from each hash, address and
+URL, with no malicious URL or file in it. A network sensor may still log the
+connection to `abuse.ch`, which is a known security service. The YARA rules that
+`aeng update` downloads are another matter: some antivirus block those files, and the
+update names them.
 
 **A parser is skipped.** That machine does not have the artifact it reads.
 

@@ -1,0 +1,12 @@
+id: alert_threat_intel_linux
+name: "Known malware, C2 and malicious URLs (abuse.ch)"
+description: "Files, addresses, domains and URLs of the machine that abuse.ch lists (MalwareBazaar, ThreatFox, URLhaus), matched on this computer against the index built with your `abusech_key`. Read: hashed executables, connections, SSH logins, FortiGate destinations, shell history, scheduled commands. `confidence` is ThreatFox's own and `vt_percent` MalwareBazaar's: the engine rates nothing. Skipped with no abuse.ch index."
+source: "the engine's own tables"
+kind: alert
+os: linux
+category: detections
+handler: "artifact_engine.handlers.lin_threat_intel:run"
+outputs:
+  - path: "{out}/alert_threat_intel.csv"
+depends_on: ["art_executable_hashes", "art_recovered_exe", "art_process_network", "art_linmem_process_network", "art_log_auth", "art_fortigate", "art_shell_history", "art_log_cron", "art_tasks_linux"]
+provides: [threat_intel_csv]

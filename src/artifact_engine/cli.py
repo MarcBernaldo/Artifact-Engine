@@ -472,6 +472,17 @@ def _phase_seconds(phase: dict) -> dict[str, float]:
     return out
 
 
+def _refresh_threat_lists(cfg: Config) -> None:
+    """The abuse.ch lists, when the analyst has a key and they are a day old. One that
+    cannot be had is a warning: the run goes on with what the index holds."""
+    from artifact_engine.core import threat_intel
+
+    if not cfg.abusech_key or not threat_intel.due(cfg.assets_dir):
+        return
+    log.info("[+] Refreshing the abuse.ch lists (known malware, C2, malicious URLs)...")
+    threat_intel.update(cfg.assets_dir, cfg.abusech_key)
+
+
 def _cmd_run(args: argparse.Namespace, root: Path, phase: dict, cfg: Config) -> int:
 
     setup_logging(
@@ -580,6 +591,8 @@ def _cmd_run(args: argparse.Namespace, root: Path, phase: dict, cfg: Config) -> 
         dw = max((len(m.display) for m in machines), default=0)
         for m in machines:
             log.info(f"    {m.display:<{dw}}  {m.source}")
+
+    _refresh_threat_lists(cfg)
 
     # Phase 3 - Parsing per machine (parallel, one progress bar per host)
     _at(root, phase, "phase 3 (parsing)")
@@ -1342,6 +1355,21 @@ def _update_content(cfg: Config, check_only: bool, with_tools: bool) -> list[tup
         rows.append(("LOTTunnels", st, "tunnel tools and domains"
                      + ("  (changed)" if changed else "  (unchanged)")))
 
+    # -- abuse.ch: known malware, C2 and malicious URLs (the analyst's key) --- #
+    from artifact_engine.core import threat_intel
+    if not cfg.abusech_key:
+        rows.append(("abuse.ch lists", "off",
+                     f"optional: set abusech_key (free: {threat_intel.KEY_PAGE})"))
+    elif check_only:
+        rows.append(("abuse.ch lists", "available", "refreshed on every update"))
+    else:
+        got = threat_intel.update(cfg.assets_dir, cfg.abusech_key)
+        detail = f"{got.hashes:,} malware file(s), {got.others:,} address(es), domain(s) and URL(s)"
+        if got.failed:
+            detail += "  (failed: " + "; ".join(f"{s}: {why}" for s, why in got.failed.items()) + ")"
+        rows.append(("abuse.ch lists", "failed" if got.failed else
+                     "updated" if got.dates else "current", detail))
+
     # -- every other parser binary (opt-in: hundreds of MB) ----------------- #
     if with_tools and not check_only:
         ok = fail = 0
@@ -1575,7 +1603,11 @@ def _write_default_config(cfg: Config) -> None:
         "# Seconds a delivered archive without a .sha256 seal must stay unchanged\n"
         "# before it is hashed or extracted. 0 opens it at once; a host started by a\n"
         "# timer wants minutes. A seal is checked either way.\n"
-        "# settle_seconds: 300\n",
+        "# settle_seconds: 300\n"
+        "\n"
+        "# Your own free key for the threat lists (docs/GUIDE.md, section 8). Put it in\n"
+        "# config.local.yaml, beside this file.\n"
+        "# abusech_key: \"\"      # the abuse.ch lists, matched on this computer\n",
         encoding="utf-8",
     )
     log.info(f"[+] Default config written to {cfg_path}")

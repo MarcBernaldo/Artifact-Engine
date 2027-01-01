@@ -10,6 +10,8 @@ machine it ran on (`avoid_vss: false` in that file is enough to do it).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 
@@ -23,6 +25,13 @@ def _no_tool_config(monkeypatch, tmp_path_factory):
     neutral = tmp_path_factory.mktemp("no_tool_cfg") / "artifact_engine"
     neutral.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(cfgmod, "PACKAGE_DIR", neutral)
+    # And the same file as the working directory's: the suite runs from the checkout,
+    # whose `config.local.yaml` holds the developer's keys (v0.7.224: the tests that
+    # call `aeng run` used them).
+    checkout = Path(__file__).resolve().parents[1]
+    real = cfgmod.config_candidates
+    monkeypatch.setattr(cfgmod, "config_candidates", lambda *a, **k: [
+        c for c in real(*a, **k) if c.resolve().parent != checkout])
 
 
 @pytest.fixture(autouse=True)
